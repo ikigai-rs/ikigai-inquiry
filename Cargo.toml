@@ -1,6 +1,6 @@
 [package]
 name = "ikigai-inquiry"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
@@ -13,12 +13,11 @@ categories = ["wasm", "text-processing"]
 
 [dependencies]
 # The released kernel, consumed from crates.io, so a host links exactly one `ikigai-core`.
-# core 0.4.0 (scope opacity, structured denials; the cascade). ⚠ `"0.4.0"` is also a ceiling
-# below 0.5.0.
-ikigai-core = "0.4.0"
+# Core 0.5 cascade: 0.5.7 enables clean reuse by default.
+ikigai-core = "0.5.7"
 # `compose` and `each` fill the views, so visitor text reaches a page only through `$h{…}`;
 # `html` is the escaping and link rules the views' Rust side shares with them.
-ikigai-fn = "0.12.0"
+ikigai-fn = "0.13.0"
 # The actions and the holding stage are `Endpoint`s, whose `invoke` is `async_trait`.
 async-trait = "0.1"
 # The layers' JSON faces (listings, JSON-LD graphs) and `urn:llm:embed`'s answer are JSON, and a
@@ -42,10 +41,8 @@ getrandom = { version = "0.3", features = ["wasm_js"] }
 futures = "0.3"
 # The tests run against a real layer host, opened on the shapes and context this crate ships,
 # so what the edge, the client and the stage write, take and race on is what the layers
-# actually admit. core 0.4 cascade restore (ledger #3935): ikigai-layers 0.11.0 is on core 0.4,
-# so its space runs in the tests' own kernel, on the one `ikigai-core` the crate links.
-# ⚠ `"0.11.0"` is also a ceiling below 0.12.0.
-ikigai-layers = "0.11.0"
+# actually admit. Its space runs in the tests' own kernel on the same core as this crate.
+ikigai-layers = "0.13.0"
 age = { version = "0.11.1", default-features = false }
 # The views are well-formed, so a test reads their structure as XML.
 roxmltree = "0.20"
