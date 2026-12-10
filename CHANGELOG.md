@@ -15,6 +15,7 @@ a later action or view is additive (a minor version) instead of breaking.
   offers Not spam, Remove and Block sender on it but not Confirm as spam, and a Confirm as spam
   on it is refused as already handled (`Conflict`), with no second example.
 - A spam row carries the full message in a disclosure.
+- Builds for wasm32 again on a fresh resolve (getrandom 0.4 with `wasm_js`).
 - The spam view links to the previous and next day, at `Mount::spam_view_path` when the host
   sets it (`{path}?day=…`), relative (`?day=…`) when it does not. Set it when the host also
   renders the view at another URL, such as the answer to an action's POST.
