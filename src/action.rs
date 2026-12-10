@@ -39,11 +39,16 @@ pub enum Action {
     /// Mark it handled: take it from inquiry. The view offers the `mailto:` link to write
     /// the reply itself.
     Respond,
+    /// Out to inquiry, take from holding, and an intent to train it as ham.
+    HeldNotSpam,
+    /// Add it to the examples channel (embedded, when the mount has an embedder), out to
+    /// spam, take from holding, and an intent to train it as spam.
+    HeldSpam,
 }
 
 impl Action {
     /// Every action.
-    pub const ALL: [Action; 7] = [
+    pub const ALL: [Action; 9] = [
         Action::Remove,
         Action::NotSpam,
         Action::ConfirmSpam,
@@ -51,6 +56,8 @@ impl Action {
         Action::Block,
         Action::Unblock,
         Action::Respond,
+        Action::HeldNotSpam,
+        Action::HeldSpam,
     ];
 
     /// The action's name: the last segment of its IRI and of the path a button posts to.
@@ -63,6 +70,8 @@ impl Action {
             Action::Block => "block",
             Action::Unblock => "unblock",
             Action::Respond => "respond",
+            Action::HeldNotSpam => "held-not-spam",
+            Action::HeldSpam => "held-spam",
         }
     }
 
@@ -92,6 +101,14 @@ impl Action {
             Action::Respond => {
                 "Marks the inquiry handled by taking it from inquiry; the reply itself is \
                  written from the view's mailto: link."
+            }
+            Action::HeldNotSpam => {
+                "Moves the inquiry from holding to inquiry (out the copy, then take the old), and \
+                 writes an intent to train it as ham."
+            }
+            Action::HeldSpam => {
+                "Adds the inquiry to the examples channel, moves it from holding to spam (out the \
+                 copy, then take the old), and writes an intent to train it as spam."
             }
         }
     }
@@ -253,6 +270,24 @@ impl Endpoint for ActionEndpoint {
                 layer::take(inv, &layers.inquiry, &old.subject).await?;
                 format!("Marked inquiry {id} handled.")
             }
+            Action::HeldNotSpam => {
+                let old = moved(inv, &layers.holding, &layers.inquiry, "not-spam", id).await?;
+                train(inv, mount, "train-ham", &old).await?;
+                format!("Moved inquiry {id} from not yet judged to your inquiries.")
+            }
+            Action::HeldSpam => {
+                let old = pending(inv, &layers.holding, id).await?;
+                let embedding = embed(inv, mount, &old.text).await?;
+                layer::say(
+                    inv,
+                    &layers.examples,
+                    &layer::example(&old, embedding.as_ref()),
+                )
+                .await?;
+                let old = moved(inv, &layers.holding, &layers.spam, "confirmed", id).await?;
+                train(inv, mount, "train-spam", &old).await?;
+                format!("Moved inquiry {id} from not yet judged to spam and kept it as an example.")
+            }
         };
         Ok(done(message))
     }
@@ -266,6 +301,8 @@ impl Endpoint for ActionEndpoint {
             Action::Block => "inquiry-block",
             Action::Unblock => "inquiry-unblock",
             Action::Respond => "inquiry-respond",
+            Action::HeldNotSpam => "inquiry-held-not-spam",
+            Action::HeldSpam => "inquiry-held-spam",
         }
     }
 

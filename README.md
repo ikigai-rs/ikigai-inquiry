@@ -38,11 +38,12 @@ The layer host accepts at most 24 lowercase letters, digits or hyphens. Owners o
 digit. Longer owner identities need explicitly configured layer names.
 `Policy::for_owner` uses the same names and validation.
 
-The client's data resources are `urn:iki:inquiry:data:pending:site:{key}` (the site encoded
+The client's data resources are `urn:iki:inquiry:data:pending:site:{key}` and
+`urn:iki:inquiry:data:held:site:{key}` (the site encoded
 as lowercase UTF-8 hex) and `urn:iki:inquiry:data:spam:date:{day}:part:{part}` (`site`,
 `reason` or `item`). Templates and rendered parts share `urn:iki:inquiry:template:name:{name}`:
-`pending-section`, `pending-row`, `spam-body`, `spam-row`, `count-row`,
-`pending-section-rendered` and `spam-body-rendered`. The iterator is
+`pending-section`, `pending-row`, `held-section`, `held-row`, `spam-body`, `spam-row`, `count-row`,
+`pending-section-rendered`, `held-section-rendered` and `spam-body-rendered`. The iterator is
 `urn:iki:inquiry:function:name:each`; shapes are `urn:iki:inquiry:shape:name:{name}`
 (`inquiry`, `spam-example`, `intent`).
 

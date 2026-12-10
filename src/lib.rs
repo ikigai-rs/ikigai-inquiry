@@ -181,6 +181,15 @@ pub fn space(mount: Mount) -> EndpointSpace {
             .bind(
                 template("urn:iki:inquiry:data:pending:site:{key}"),
                 view::PendingData(mount.clone()),
+            )
+            .bind(
+                Exact::new(view::HELD_SECTION),
+                ikigai_fn::compose_over(named(view::HELD_SECTION_TEMPLATE))
+                    .named("inquiry-held-section"),
+            )
+            .bind(
+                template("urn:iki:inquiry:data:held:site:{key}"),
+                view::HeldData(mount.clone()),
             );
     }
     if mount.views.contains(&View::Spam) {

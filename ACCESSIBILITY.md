@@ -21,8 +21,8 @@ Three parts: the layers client (`src/view.rs`, `src/action.rs`), the holding sta
 
 | Output | Where | What a person reads |
 |---|---|---|
-| The pending inquiries | `urn:iki:inquiry:view:name:pending`, a whole HTML page | a count, then a section per site, each inquiry newest first: an excerpt as its heading, when it arrived, the reply address, the full message behind a disclosure, a reply link, and buttons |
-| The day's spam | `urn:iki:inquiry:view:name:spam`, a whole HTML page | a count, two tables (arrivals by site, by what sent them to spam), then each arrival: an excerpt as its heading, site, reason, time, and buttons |
+| The pending inquiries | `urn:iki:inquiry:view:name:pending`, a whole HTML page | a count, then a section per site, each inquiry newest first: an excerpt as its heading, when it arrived, the reply address, the full message behind a disclosure, a reply link, and buttons; then, when any are held, a "Not yet judged" section (its own heading, a sub-section per site) with the same fields and the buttons Not spam and Spam |
+| The day's spam | `urn:iki:inquiry:view:name:spam`, a whole HTML page | a count, two tables (arrivals by site, by what sent them to spam), then each arrival: an excerpt as its heading, site, reason, time, the full message behind a disclosure, and buttons. Above them a "Days" navigation with links "Previous day, {day}" and "Next day, {day}" (no Next on today); the heading names the day shown |
 | An action's answer | `urn:iki:inquiry:action:name:{action}`, one line of `text/plain` | what was done, for example "Moved inquiry a1 from spam to your inquiries." A refusal is the kernel's typed error. |
 
 The views carry no inline style (a strict CSP refuses one); the host styles

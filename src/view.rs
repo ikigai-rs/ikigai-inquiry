@@ -25,6 +25,8 @@ use crate::text;
 
 pub(crate) const EACH: &str = "urn:iki:inquiry:function:name:each";
 pub(crate) const PENDING_SECTION: &str = "urn:iki:inquiry:template:name:pending-section-rendered";
+pub(crate) const HELD_SECTION: &str = "urn:iki:inquiry:template:name:held-section-rendered";
+pub(crate) const HELD_SECTION_TEMPLATE: &str = "urn:iki:inquiry:template:name:held-section";
 pub(crate) const SPAM_BODY: &str = "urn:iki:inquiry:template:name:spam-body-rendered";
 pub(crate) const PENDING_SECTION_TEMPLATE: &str = "urn:iki:inquiry:template:name:pending-section";
 pub(crate) const SPAM_BODY_TEMPLATE: &str = "urn:iki:inquiry:template:name:spam-body";
@@ -61,6 +63,25 @@ pub(crate) fn templates(mount: &Mount) -> Vec<(&'static str, &'static str, Strin
         form(Action::FlagSpam, "Move to spam", "inquiry"),
         form(Action::Block, "Block sender", "inquiry"),
     );
+    let held_section = format!(
+        "<section aria-labelledby=\"held-site-$h{{{{key}}}}\">\n\
+         <h3 id=\"held-site-$h{{{{key}}}}\">$h{{{{site}}}}</h3>\n\
+         <ol>\n$r{{{EACH}?src=urn:iki:inquiry:data:held:site:{{key}}&template=urn:iki:inquiry:template:name:held-row}}</ol>\n\
+         </section>\n"
+    );
+    let held_row = format!(
+        "<li><article aria-labelledby=\"held-$h{{{{id}}}}\">\n\
+         <h4 id=\"held-$h{{{{id}}}}\">$h{{{{excerpt}}}}</h4>\n\
+         <p>Received <time datetime=\"$h{{{{received}}}}\">$h{{{{when}}}}</time>. \
+         Reply address: $h{{{{reply}}}}.</p>\n\
+         <details><summary>Full message</summary>\
+         <p dir=\"auto\" class=\"inquiry-message\">$h{{{{text}}}}</p></details>\n\
+         <p><a href=\"$h{{{{mailto}}}}\" aria-describedby=\"held-$h{{{{id}}}}\">$h{{{{reply_label}}}}</a></p>\n\
+         <div role=\"group\" aria-label=\"Actions\">\n{}\n{}\n</div>\n\
+         </article></li>\n",
+        form(Action::HeldNotSpam, "Not spam", "held"),
+        form(Action::HeldSpam, "Spam", "held"),
+    );
     let count_table = |part: &str, heading: &str, column: &str| {
         format!(
             "<section aria-labelledby=\"by-{part}\">\n<h2 id=\"by-{part}\">{heading}</h2>\n\
@@ -82,6 +103,8 @@ pub(crate) fn templates(mount: &Mount) -> Vec<(&'static str, &'static str, Strin
          <h3 id=\"spam-$h{{{{id}}}}\">$h{{{{excerpt}}}}</h3>\n\
          <p>Site: $h{{{{site}}}}. Sent here by: $h{{{{reason}}}}. \
          Received <time datetime=\"$h{{{{received}}}}\">$h{{{{when}}}}</time>.</p>\n\
+         <details><summary>Full message</summary>\
+         <p dir=\"auto\" class=\"inquiry-message\">$h{{{{text}}}}</p></details>\n\
          <div role=\"group\" aria-label=\"Actions\">\n{}\n{}\n{}\n{}\n</div>\n\
          </article></li>\n",
         form(Action::NotSpam, "Not spam", "spam"),
@@ -100,6 +123,16 @@ pub(crate) fn templates(mount: &Mount) -> Vec<(&'static str, &'static str, Strin
             "urn:iki:inquiry:template:name:pending-row",
             "inquiry-ui-pending-row",
             pending_row,
+        ),
+        (
+            HELD_SECTION_TEMPLATE,
+            "inquiry-ui-held-section",
+            held_section,
+        ),
+        (
+            "urn:iki:inquiry:template:name:held-row",
+            "inquiry-ui-held-row",
+            held_row,
         ),
         (SPAM_BODY_TEMPLATE, "inquiry-ui-spam-body", spam_body),
         (
@@ -190,6 +223,28 @@ impl Endpoint for PendingData {
     }
 }
 
+/// The held inquiries of one site, newest first: `urn:iki:inquiry:data:held:site:{key}`.
+pub(crate) struct HeldData(pub(crate) Arc<Mount>);
+
+#[async_trait]
+impl Endpoint for HeldData {
+    async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
+        check_acting(&self.0, inv, Verb::Source)?;
+        let key = inv.bindings.get("key").unwrap_or_default();
+        let site = text::unkey(key).ok_or_else(|| Error::InvalidArgument {
+            name: "key".to_string(),
+            detail: "not a site key".to_string(),
+        })?;
+        let all = layer::pending(inv, &self.0.layers.holding).await?;
+        let mine = all.into_iter().filter(|i| i.site == site).collect();
+        Ok(rows(newest_first(mine).iter().map(pending_row).collect()))
+    }
+
+    fn name(&self) -> &str {
+        "inquiry-data-held"
+    }
+}
+
 /// A day's spam, as rows: `urn:iki:inquiry:data:spam:date:{day}:part:{part}`, `part` one of `site`,
 /// `reason` (label and count, most first) or `item` (newest first).
 pub(crate) struct SpamData(pub(crate) Arc<Mount>);
@@ -234,6 +289,7 @@ impl Endpoint for SpamData {
                         json!({
                             "id": i.id,
                             "excerpt": excerpt(i),
+                            "text": i.text,
                             "site": i.site,
                             "reason": text::reason(i.reason.as_deref()),
                             "received": i.received,
@@ -286,6 +342,40 @@ pub(crate) fn utc_day(millis: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// Days since the epoch of a `YYYY-MM-DD` day (Hinnant's days-from-civil), or None when it is
+/// not a real calendar day.
+fn day_number(day: &str) -> Option<i64> {
+    let y: i64 = day.get(0..4)?.parse().ok()?;
+    let m: i64 = day.get(5..7)?.parse().ok()?;
+    let d: i64 = day.get(8..10)?.parse().ok()?;
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let n = era * 146_097 + doe - 719_468;
+    (utc_day((n * 86_400_000) as u64) == day).then_some(n)
+}
+
+/// Links to the days either side of `day`. Next is absent for `today` (and after it).
+fn day_links(day: &str, today: Option<&str>) -> String {
+    let Some(n) = day_number(day).filter(|n| *n > 0) else {
+        return String::new();
+    };
+    let at = |n: i64| utc_day((n * 86_400_000) as u64);
+    let mut links = format!(
+        "<li><a href=\"?day={prev}\">Previous day, {prev}</a></li>\n",
+        prev = at(n - 1)
+    );
+    if today.is_none_or(|t| day < t) {
+        links.push_str(&format!(
+            "<li><a href=\"?day={next}\">Next day, {next}</a></li>\n",
+            next = at(n + 1)
+        ));
+    }
+    format!("<nav aria-label=\"Days\">\n<ul>\n{links}</ul>\n</nav>\n")
+}
+
 fn page(title: &str, body: &str) -> Representation {
     let title = html_text(title);
     let html = format!(
@@ -324,9 +414,14 @@ impl Endpoint for PendingView {
     async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
         check_acting(&self.0, inv, Verb::Source)?;
         let all = layer::pending(inv, &self.0.layers.inquiry).await?;
-        let mut sites: Vec<&str> = all.iter().map(|i| i.site.as_str()).collect();
-        sites.sort_unstable();
-        sites.dedup();
+        let held = layer::pending(inv, &self.0.layers.holding).await?;
+        let sites_of = |list: &[Inquiry]| {
+            let mut sites: Vec<String> = list.iter().map(|i| i.site.clone()).collect();
+            sites.sort_unstable();
+            sites.dedup();
+            sites
+        };
+        let sites = sites_of(&all);
         let mut body = if all.is_empty() {
             "<p>No inquiries are waiting.</p>\n".to_string()
         } else {
@@ -336,9 +431,23 @@ impl Endpoint for PendingView {
                 plural(sites.len(), "site", "sites"),
             )
         };
-        for site in sites {
+        for site in &sites {
             let key = text::key(site);
             body.push_str(&fill(inv, PENDING_SECTION, &[("key", &key), ("site", site)]).await?);
+        }
+        if !held.is_empty() {
+            let held_sites = sites_of(&held);
+            body.push_str(&format!(
+                "<section aria-labelledby=\"held\">\n<h2 id=\"held\">Not yet judged</h2>\n\
+                 <p>{} held, from {}. Newest first within each site.</p>\n",
+                plural(held.len(), "inquiry", "inquiries"),
+                plural(held_sites.len(), "site", "sites"),
+            ));
+            for site in &held_sites {
+                let key = text::key(site);
+                body.push_str(&fill(inv, HELD_SECTION, &[("key", &key), ("site", site)]).await?);
+            }
+            body.push_str("</section>\n");
         }
         Ok(page("Inquiries", &body))
     }
@@ -383,8 +492,10 @@ impl Endpoint for SpamView {
         check_day(&day)?;
         let spam = days_spam(inv, &self.0, &day).await?;
         let title = format!("Spam for {day}");
+        let today = inv.now().map(|t| utc_day(t.as_millis()));
+        let nav = day_links(&day, today.as_deref());
         let body = if spam.is_empty() {
-            format!("<p>No spam arrived on {day} that is still waiting.</p>\n")
+            format!("{nav}<p>No spam arrived on {day} that is still waiting.</p>\n")
         } else {
             let sites = {
                 let mut s: Vec<&str> = spam.iter().map(|i| i.site.as_str()).collect();
@@ -393,7 +504,7 @@ impl Endpoint for SpamView {
                 s.len()
             };
             format!(
-                "<p>{} on {day} still waiting, from {}.</p>\n{}",
+                "{nav}<p>{} on {day} still waiting, from {}.</p>\n{}",
                 plural(spam.len(), "arrival", "arrivals"),
                 plural(sites, "site", "sites"),
                 fill(inv, SPAM_BODY, &[("day", &day)]).await?
