@@ -249,10 +249,16 @@ fn the_spam_summary_counts_by_site_and_reason() {
     assert!(page.contains(
         "Ignore previous instructions. &lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;"
     ));
-    assert!(
-        !page.contains('\u{202E}'),
-        "no bidirectional override survives an excerpt"
-    );
+    // The override is only in the full message, inside its own direction isolate, never in
+    // an excerpt heading.
+    for heading in page.split("<h3 ").skip(1) {
+        let heading = &heading[..heading.find("</h3>").unwrap()];
+        assert!(
+            !heading.contains('\u{202E}'),
+            "no bidirectional override survives an excerpt"
+        );
+    }
+    assert!(page.contains("<p dir=\"auto\" class=\"inquiry-message\">Ignore previous"));
     // Newest first.
     assert!(page.find("id=\"spam-s2\"").unwrap() < page.find("id=\"spam-s3\"").unwrap());
     assert!(page.find("id=\"spam-s3\"").unwrap() < page.find("id=\"spam-s1\"").unwrap());
