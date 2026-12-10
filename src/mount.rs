@@ -86,8 +86,9 @@ impl Layers {
     }
 }
 
-/// A view the client can show.
+/// A view the client can show. Non-exhaustive: a later minor version may add a view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum View {
     /// The pending inquiries, by site, newest first.
     Pending,
@@ -107,6 +108,7 @@ pub struct Mount {
     pub(crate) acting: Option<String>,
     pub(crate) views: BTreeSet<View>,
     pub(crate) action_base: String,
+    pub(crate) spam_view_path: Option<String>,
     pub(crate) embedder: Option<Iri>,
     pub(crate) embed_model: String,
 }
@@ -120,6 +122,7 @@ impl Mount {
             acting: None,
             views: View::ALL.into_iter().collect(),
             action_base: "/inquiry/action/name/".to_string(),
+            spam_view_path: None,
             embedder: None,
             embed_model: DEFAULT_EMBED_MODEL.to_string(),
         }
@@ -143,6 +146,15 @@ impl Mount {
     /// `inquiry` field.
     pub fn action_base(mut self, base: impl Into<String>) -> Self {
         self.action_base = base.into();
+        self
+    }
+
+    /// Where the host serves the spam view: its day links are `{path}?day=YYYY-MM-DD`.
+    /// Unset, they are relative (`?day=…`), which is right only when the view is never
+    /// rendered at another URL. Set it when the host also renders the view elsewhere, for
+    /// example as the answer to an action's POST.
+    pub fn spam_view_path(mut self, path: impl Into<String>) -> Self {
+        self.spam_view_path = Some(path.into());
         self
     }
 

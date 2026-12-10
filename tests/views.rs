@@ -130,6 +130,8 @@ fn visitor_text_reaches_the_page_only_escaped() {
     assert!(page.contains("the address given cannot be used in a link"));
     // The whole message is a direction isolate, so an override in it cannot spill.
     assert!(page.contains("<p dir=\"auto\" class=\"inquiry-message\">Ignore previous"));
+    // A marker in visitor text stays text in a spam row too: urn:test:secret is not bound.
+    assert!(page.contains("$a{urn:test:secret} $$"), "{page}");
     check_structure(&page);
 }
 
@@ -343,6 +345,7 @@ fn keyed_data_and_named_templates_are_bound_without_old_aliases() {
         "held-row",
         "spam-body",
         "spam-row",
+        "spam-row-confirmed",
         "count-row",
     ] {
         let iri = format!("urn:iki:inquiry:template:name:{name}");
@@ -468,5 +471,94 @@ fn there_is_no_next_day_on_today() {
     let page = view(&f, "urn:iki:inquiry:view:name:spam", &[]).unwrap();
     assert!(page.contains("Previous day, "), "{page}");
     assert!(!page.contains("Next day"), "{page}");
+    check_structure(&page);
+}
+
+/// The `<article>` of one row, by its id prefix and id.
+fn row<'p>(page: &'p str, prefix: &str, id: &str) -> &'p str {
+    let start = page
+        .find(&format!("<article aria-labelledby=\"{prefix}-{id}\">"))
+        .unwrap_or_else(|| panic!("no row {id}:\n{page}"));
+    let len = page[start..].find("</article>").unwrap();
+    &page[start..start + len]
+}
+
+#[test]
+fn held_spam_is_confirmed_spam_with_no_second_confirm() {
+    let f = fixture("held-spam-view", |m| m.action_base("/hub/inquiry/"));
+    arrive(
+        &f,
+        "inquiry-hold-b",
+        arrival("h1", "a.example", "Held text", "2026-11-14T08:00:00.000Z"),
+    );
+    arrive(
+        &f,
+        "inquiry-spam-b",
+        arrival("s1", "a.example", "Router text", "2026-11-14T09:00:00.000Z"),
+    );
+    act(&f, &person(BRIAN), "held-spam", "h1").unwrap();
+    let page = view(
+        &f,
+        "urn:iki:inquiry:view:name:spam",
+        &[("day", "2026-11-14")],
+    )
+    .unwrap();
+    let confirmed = row(&page, "spam", "h1");
+    assert!(
+        confirmed.contains("Sent here by: a person confirmed it as spam."),
+        "{confirmed}"
+    );
+    assert!(!confirmed.contains("Sent here by: confirmed."));
+    assert!(confirmed.contains("<p dir=\"auto\" class=\"inquiry-message\">Held text</p>"));
+    assert!(!confirmed.contains("confirm-spam"), "{confirmed}");
+    assert!(!confirmed.contains("Confirm as spam"), "{confirmed}");
+    for action in ["not-spam", "remove", "block"] {
+        assert!(
+            confirmed.contains(&format!("action=\"/hub/inquiry/{action}\"")),
+            "{action}: {confirmed}"
+        );
+    }
+    // A spam row without the marker still offers every action.
+    let open = row(&page, "spam", "s1");
+    assert!(
+        open.contains("Sent here by: the filter&#39;s score."),
+        "{open}"
+    );
+    for action in ["not-spam", "confirm-spam", "remove", "block"] {
+        assert!(
+            open.contains(&format!("action=\"/hub/inquiry/{action}\"")),
+            "{action}: {open}"
+        );
+    }
+    assert!(
+        page.contains("<tr><th scope=\"row\">a person confirmed it as spam</th><td>1</td></tr>")
+    );
+    // Newest first across both kinds of row.
+    assert!(page.find("id=\"spam-s1\"").unwrap() < page.find("id=\"spam-h1\"").unwrap());
+    check_structure(&page);
+}
+
+#[test]
+fn the_spam_day_links_carry_the_mounts_view_path() {
+    let f = fixture("days-path", |m| m.spam_view_path("/inquiry/view/name/spam"));
+    let page = view(
+        &f,
+        "urn:iki:inquiry:view:name:spam",
+        &[("day", "2020-03-01")],
+    )
+    .unwrap();
+    assert!(
+        page.contains(
+            "<a href=\"/inquiry/view/name/spam?day=2020-02-29\">Previous day, 2020-02-29</a>"
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains(
+            "<a href=\"/inquiry/view/name/spam?day=2020-03-02\">Next day, 2020-03-02</a>"
+        ),
+        "{page}"
+    );
+    assert!(!page.contains("href=\"?day="), "{page}");
     check_structure(&page);
 }

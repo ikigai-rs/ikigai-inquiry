@@ -18,7 +18,7 @@ use ikigai_core::{
 use ikigai_fn::html::{attr, html_text};
 use serde_json::{json, Value};
 
-use crate::action::{check_acting, Action};
+use crate::action::{check_acting, Action, CONFIRMED};
 use crate::layer::{self, Inquiry};
 use crate::mount::Mount;
 use crate::text;
@@ -30,6 +30,12 @@ pub(crate) const HELD_SECTION_TEMPLATE: &str = "urn:iki:inquiry:template:name:he
 pub(crate) const SPAM_BODY: &str = "urn:iki:inquiry:template:name:spam-body-rendered";
 pub(crate) const PENDING_SECTION_TEMPLATE: &str = "urn:iki:inquiry:template:name:pending-section";
 pub(crate) const SPAM_BODY_TEMPLATE: &str = "urn:iki:inquiry:template:name:spam-body";
+pub(crate) const SPAM_ROW: &str = "urn:iki:inquiry:template:name:spam-row-rendered";
+pub(crate) const SPAM_ROW_TEMPLATE: &str = "urn:iki:inquiry:template:name:spam-row";
+pub(crate) const SPAM_ROW_CONFIRMED: &str =
+    "urn:iki:inquiry:template:name:spam-row-confirmed-rendered";
+pub(crate) const SPAM_ROW_CONFIRMED_TEMPLATE: &str =
+    "urn:iki:inquiry:template:name:spam-row-confirmed";
 
 /// The templates, by IRI: `(iri, endpoint name, text)`.
 pub(crate) fn templates(mount: &Mount) -> Vec<(&'static str, &'static str, String)> {
@@ -91,27 +97,38 @@ pub(crate) fn templates(mount: &Mount) -> Vec<(&'static str, &'static str, Strin
              </tbody>\n</table>\n</section>\n"
         )
     };
+    // The arrivals list is not filled by `each`: a row a person already confirmed as spam
+    // takes another template, without Confirm as spam, so the view fills each row through
+    // compose with the template its state picks.
     let spam_body = format!(
-        "{}{}<section aria-labelledby=\"arrivals\">\n<h2 id=\"arrivals\">Arrivals</h2>\n<ol>\n\
-         $r{{{EACH}?src=urn:iki:inquiry:data:spam:date:{{day}}:part:item&template=urn:iki:inquiry:template:name:spam-row}}\
-         </ol>\n</section>\n",
+        "{}{}",
         count_table("site", "Arrivals by site", "Site"),
         count_table("reason", "Arrivals by what sent them to spam", "Sent by"),
     );
-    let spam_row = format!(
-        "<li><article aria-labelledby=\"spam-$h{{{{id}}}}\">\n\
-         <h3 id=\"spam-$h{{{{id}}}}\">$h{{{{excerpt}}}}</h3>\n\
-         <p>Site: $h{{{{site}}}}. Sent here by: $h{{{{reason}}}}. \
-         Received <time datetime=\"$h{{{{received}}}}\">$h{{{{when}}}}</time>.</p>\n\
-         <details><summary>Full message</summary>\
-         <p dir=\"auto\" class=\"inquiry-message\">$h{{{{text}}}}</p></details>\n\
-         <div role=\"group\" aria-label=\"Actions\">\n{}\n{}\n{}\n{}\n</div>\n\
-         </article></li>\n",
+    let spam_row = |actions: &[String]| {
+        format!(
+            "<li><article aria-labelledby=\"spam-$h{{{{id}}}}\">\n\
+             <h3 id=\"spam-$h{{{{id}}}}\">$h{{{{excerpt}}}}</h3>\n\
+             <p>Site: $h{{{{site}}}}. Sent here by: $h{{{{reason}}}}. \
+             Received <time datetime=\"$h{{{{received}}}}\">$h{{{{when}}}}</time>.</p>\n\
+             <details><summary>Full message</summary>\
+             <p dir=\"auto\" class=\"inquiry-message\">$h{{{{text}}}}</p></details>\n\
+             <div role=\"group\" aria-label=\"Actions\">\n{}\n</div>\n\
+             </article></li>\n",
+            actions.join("\n"),
+        )
+    };
+    let spam_row_confirmed = spam_row(&[
+        form(Action::NotSpam, "Not spam", "spam"),
+        form(Action::Remove, "Remove", "spam"),
+        form(Action::Block, "Block sender", "spam"),
+    ]);
+    let spam_row = spam_row(&[
         form(Action::NotSpam, "Not spam", "spam"),
         form(Action::ConfirmSpam, "Confirm as spam", "spam"),
         form(Action::Remove, "Remove", "spam"),
         form(Action::Block, "Block sender", "spam"),
-    );
+    ]);
     let count_row = "<tr><th scope=\"row\">$h{{label}}</th><td>$h{{count}}</td></tr>\n".to_string();
     vec![
         (
@@ -135,10 +152,11 @@ pub(crate) fn templates(mount: &Mount) -> Vec<(&'static str, &'static str, Strin
             held_row,
         ),
         (SPAM_BODY_TEMPLATE, "inquiry-ui-spam-body", spam_body),
+        (SPAM_ROW_TEMPLATE, "inquiry-ui-spam-row", spam_row),
         (
-            "urn:iki:inquiry:template:name:spam-row",
-            "inquiry-ui-spam-row",
-            spam_row,
+            SPAM_ROW_CONFIRMED_TEMPLATE,
+            "inquiry-ui-spam-row-confirmed",
+            spam_row_confirmed,
         ),
         (
             "urn:iki:inquiry:template:name:count-row",
@@ -283,21 +301,7 @@ impl Endpoint for SpamData {
             "reason" => Ok(rows(counts(
                 spam.iter().map(|i| text::reason(i.reason.as_deref())),
             ))),
-            "item" => Ok(rows(
-                spam.iter()
-                    .map(|i| {
-                        json!({
-                            "id": i.id,
-                            "excerpt": excerpt(i),
-                            "text": i.text,
-                            "site": i.site,
-                            "reason": text::reason(i.reason.as_deref()),
-                            "received": i.received,
-                            "when": text::when(&i.received),
-                        })
-                    })
-                    .collect(),
-            )),
+            "item" => Ok(rows(spam.iter().map(spam_row).collect())),
             other => Err(Error::NotFound(format!(
                 "no spam summary part `{other}`: site, reason or item"
             ))),
@@ -307,6 +311,37 @@ impl Endpoint for SpamData {
     fn name(&self) -> &str {
         "inquiry-data-spam"
     }
+}
+
+fn is_confirmed(inquiry: &Inquiry) -> bool {
+    inquiry.reason.as_deref() == Some(CONFIRMED)
+}
+
+/// One spam arrival's fields, for its row template: `confirmed` is `yes` when a person
+/// already confirmed it as spam.
+fn spam_fields(i: &Inquiry) -> [(&'static str, String); 8] {
+    [
+        ("id", i.id.clone()),
+        ("excerpt", excerpt(i)),
+        ("text", i.text.clone()),
+        ("site", i.site.clone()),
+        ("reason", text::reason(i.reason.as_deref())),
+        ("received", i.received.clone()),
+        ("when", text::when(&i.received)),
+        (
+            "confirmed",
+            if is_confirmed(i) { "yes" } else { "no" }.to_string(),
+        ),
+    ]
+}
+
+fn spam_row(i: &Inquiry) -> Value {
+    Value::Object(
+        spam_fields(i)
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), Value::String(value)))
+            .collect(),
+    )
 }
 
 fn check_day(day: &str) -> Result<()> {
@@ -357,19 +392,21 @@ fn day_number(day: &str) -> Option<i64> {
     (utc_day((n * 86_400_000) as u64) == day).then_some(n)
 }
 
-/// Links to the days either side of `day`. Next is absent for `today` (and after it).
-fn day_links(day: &str, today: Option<&str>) -> String {
+/// Links to the days either side of `day`, at `{path}?day=…` (relative when there is no
+/// path). Next is absent for `today` (and after it).
+fn day_links(path: Option<&str>, day: &str, today: Option<&str>) -> String {
     let Some(n) = day_number(day).filter(|n| *n > 0) else {
         return String::new();
     };
     let at = |n: i64| utc_day((n * 86_400_000) as u64);
+    let path = attr(path.unwrap_or_default());
     let mut links = format!(
-        "<li><a href=\"?day={prev}\">Previous day, {prev}</a></li>\n",
+        "<li><a href=\"{path}?day={prev}\">Previous day, {prev}</a></li>\n",
         prev = at(n - 1)
     );
     if today.is_none_or(|t| day < t) {
         links.push_str(&format!(
-            "<li><a href=\"?day={next}\">Next day, {next}</a></li>\n",
+            "<li><a href=\"{path}?day={next}\">Next day, {next}</a></li>\n",
             next = at(n + 1)
         ));
     }
@@ -493,7 +530,7 @@ impl Endpoint for SpamView {
         let spam = days_spam(inv, &self.0, &day).await?;
         let title = format!("Spam for {day}");
         let today = inv.now().map(|t| utc_day(t.as_millis()));
-        let nav = day_links(&day, today.as_deref());
+        let nav = day_links(self.0.spam_view_path.as_deref(), &day, today.as_deref());
         let body = if spam.is_empty() {
             format!("{nav}<p>No spam arrived on {day} that is still waiting.</p>\n")
         } else {
@@ -503,12 +540,26 @@ impl Endpoint for SpamView {
                 s.dedup();
                 s.len()
             };
-            format!(
-                "{nav}<p>{} on {day} still waiting, from {}.</p>\n{}",
+            let mut body = format!(
+                "{nav}<p>{} on {day} still waiting, from {}.</p>\n{}\
+                 <section aria-labelledby=\"arrivals\">\n<h2 id=\"arrivals\">Arrivals</h2>\n<ol>\n",
                 plural(spam.len(), "arrival", "arrivals"),
                 plural(sites, "site", "sites"),
                 fill(inv, SPAM_BODY, &[("day", &day)]).await?
-            )
+            );
+            for inquiry in &spam {
+                let fields = spam_fields(inquiry);
+                let args: Vec<(&str, &str)> =
+                    fields.iter().map(|(n, v)| (*n, v.as_str())).collect();
+                let template = if is_confirmed(inquiry) {
+                    SPAM_ROW_CONFIRMED
+                } else {
+                    SPAM_ROW
+                };
+                body.push_str(&fill(inv, template, &args).await?);
+            }
+            body.push_str("</ol>\n</section>\n");
+            body
         };
         Ok(page(&title, &body))
     }
@@ -522,8 +573,9 @@ impl Endpoint for SpamView {
             .title("The day's spam")
             .summary(
                 "One day's spam still waiting in the mount's spam layer: arrivals by site and by \
-                 what sent them there, and each arrival with a one-line excerpt and a button \
-                 per action.",
+                 what sent them there, each arrival with a one-line excerpt, its full message \
+                 and a button per action (no Confirm as spam on one a person already \
+                 confirmed), and links to the days either side.",
             )
             .verb(Verb::Source)
             .input(

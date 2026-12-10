@@ -20,8 +20,15 @@ use crate::layer::{self, Inquiry};
 use crate::mount::Mount;
 use crate::vocab::is_inquiry_id;
 
-/// One action a person can take on an inquiry.
+/// The reason a spam copy carries once a person confirmed it as spam (Spam on a held
+/// inquiry). Its example is already kept, so the spam view does not offer Confirm as spam on
+/// it and the action refuses it as already handled. A spam tuple without it is unconfirmed.
+pub const CONFIRMED: &str = "confirmed";
+
+/// One action a person can take on an inquiry. Non-exhaustive: a later minor version may
+/// add an action, so a `match` outside this crate needs a wildcard arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Action {
     /// Take it from spam: no training, no example.
     Remove,
@@ -42,7 +49,8 @@ pub enum Action {
     /// Out to inquiry, take from holding, and an intent to train it as ham.
     HeldNotSpam,
     /// Add it to the examples channel (embedded, when the mount has an embedder), out to
-    /// spam, take from holding, and an intent to train it as spam.
+    /// spam marked confirmed (reason [`CONFIRMED`]), take from holding, and an intent to
+    /// train it as spam.
     HeldSpam,
 }
 
@@ -90,7 +98,7 @@ impl Action {
             Action::ConfirmSpam => {
                 "Adds the inquiry to the examples channel, embedded by the mount's local \
                  embedder when it has one, takes it from spam, and writes an intent to train it \
-                 as spam."
+                 as spam. Refused as already handled on spam a person already confirmed."
             }
             Action::FlagSpam => {
                 "Moves the inquiry from inquiry to spam (out the copy, then take the old), and \
@@ -107,8 +115,9 @@ impl Action {
                  writes an intent to train it as ham."
             }
             Action::HeldSpam => {
-                "Adds the inquiry to the examples channel, moves it from holding to spam (out the \
-                 copy, then take the old), and writes an intent to train it as spam."
+                "Adds the inquiry to the examples channel, moves it from holding to spam marked \
+                 confirmed (out the copy, then take the old), and writes an intent to train it \
+                 as spam."
             }
         }
     }
@@ -241,6 +250,12 @@ impl Endpoint for ActionEndpoint {
             }
             Action::ConfirmSpam => {
                 let old = pending(inv, &layers.spam, id).await?;
+                if old.reason.as_deref() == Some(CONFIRMED) {
+                    return Err(Error::Conflict(format!(
+                        "inquiry {id} is already handled: a person already confirmed it as \
+                         spam and its example is kept"
+                    )));
+                }
                 let embedding = embed(inv, mount, &old.text).await?;
                 layer::say(
                     inv,
@@ -284,7 +299,7 @@ impl Endpoint for ActionEndpoint {
                     &layer::example(&old, embedding.as_ref()),
                 )
                 .await?;
-                let old = moved(inv, &layers.holding, &layers.spam, "confirmed", id).await?;
+                let old = moved(inv, &layers.holding, &layers.spam, CONFIRMED, id).await?;
                 train(inv, mount, "train-spam", &old).await?;
                 format!("Moved inquiry {id} from not yet judged to spam and kept it as an example.")
             }

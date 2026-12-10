@@ -97,7 +97,10 @@
 //! Every request runs under the caller's own grant: the client holds no authority of its
 //! own, so what a person can do through it is what their layer grants allow. A person who
 //! uses every view and action holds, on the mount's layers: `read`, `out` and `take` on
-//! inquiry and spam, `read` on holding, `say` on examples, and `out` on intents.
+//! inquiry and spam, `read` and `take` on holding, `say` on examples, and `out` on intents.
+//! The held actions (Not spam and Spam on a held inquiry) take from holding. The pending view
+//! reads holding to list what is not yet judged, so a grant without `read` on holding fails
+//! the whole pending page, not only its held section.
 //!
 //! Inquiry text is a stranger's text: data, never instructions. The client never interprets
 //! it, sends it only to the layers and the mount's local embedder, and puts it on a page only
@@ -198,6 +201,15 @@ pub fn space(mount: Mount) -> EndpointSpace {
             .bind(
                 Exact::new(view::SPAM_BODY),
                 ikigai_fn::compose_over(named(view::SPAM_BODY_TEMPLATE)).named("inquiry-spam-body"),
+            )
+            .bind(
+                Exact::new(view::SPAM_ROW),
+                ikigai_fn::compose_over(named(view::SPAM_ROW_TEMPLATE)).named("inquiry-spam-row"),
+            )
+            .bind(
+                Exact::new(view::SPAM_ROW_CONFIRMED),
+                ikigai_fn::compose_over(named(view::SPAM_ROW_CONFIRMED_TEMPLATE))
+                    .named("inquiry-spam-row-confirmed"),
             )
             .bind(
                 template("urn:iki:inquiry:data:spam:date:{day}:part:{part}"),

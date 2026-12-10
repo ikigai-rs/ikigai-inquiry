@@ -461,3 +461,42 @@ fn a_second_click_on_a_held_inquiry_is_already_handled() {
         }
     }
 }
+
+#[test]
+fn held_spam_lands_confirmed_and_confirm_spam_on_it_is_already_handled() {
+    let f = fixture("held-spam-confirmed", |m| m);
+    arrive(
+        &f,
+        "inquiry-hold-b",
+        arrival("h1", "a.example", "Buy watches."),
+    );
+    act(&f, &person(BRIAN), "held-spam", "h1").unwrap();
+    let spam = pending(&f, "inquiry-spam-b");
+    assert_eq!(ids(&spam), ["h1"]);
+    assert_eq!(spam[0]["reason"], "confirmed");
+    // Confirm as spam is refused as already handled, before anything is written.
+    match act(&f, &person(BRIAN), "confirm-spam", "h1").unwrap_err() {
+        Error::Conflict(message) => assert!(message.contains("already handled"), "{message}"),
+        other => panic!("expected a Conflict, got {other:?}"),
+    }
+    assert_eq!(examples(&f).len(), 1, "no second example");
+    assert_eq!(intents(&f).len(), 1, "no second intent");
+    assert_eq!(ids(&pending(&f, "inquiry-spam-b")), ["h1"], "still in spam");
+    // Not spam still undoes it.
+    act(&f, &person(BRIAN), "not-spam", "h1").unwrap();
+    assert!(pending(&f, "inquiry-spam-b").is_empty());
+    assert_eq!(ids(&pending(&f, "inquiry-b")), ["h1"]);
+}
+
+#[test]
+fn spam_without_the_confirmed_marker_can_still_be_confirmed() {
+    let f = fixture("unconfirmed-spam", |m| m);
+    // An older spam tuple: its reason is the router's, not `confirmed`.
+    arrive(
+        &f,
+        "inquiry-spam-b",
+        arrival("s1", "a.example", "Buy watches."),
+    );
+    act(&f, &person(BRIAN), "confirm-spam", "s1").unwrap();
+    assert_eq!(examples(&f).len(), 1);
+}
