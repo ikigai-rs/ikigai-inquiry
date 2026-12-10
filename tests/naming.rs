@@ -16,6 +16,14 @@ fn owner_layers_are_singular_and_type_first() {
 #[test]
 fn resource_names_have_named_partitions() {
     assert_eq!(Action::Remove.iri(), "urn:iki:inquiry:action:name:remove");
+    assert_eq!(
+        Action::HeldNotSpam.iri(),
+        "urn:iki:inquiry:action:name:held-not-spam"
+    );
+    assert_eq!(
+        Action::HeldSpam.iri(),
+        "urn:iki:inquiry:action:name:held-spam"
+    );
     assert_eq!(PENDING_VIEW, "urn:iki:inquiry:view:name:pending");
     assert_eq!(SPAM_VIEW, "urn:iki:inquiry:view:name:spam");
 }

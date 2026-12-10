@@ -393,3 +393,110 @@ fn an_action_reaches_an_inquiry_past_the_layers_first_page() {
     assert_eq!(said, "Removed inquiry a100 from spam.");
     assert_eq!(pending(&f, "inquiry-spam-b").len(), 100);
 }
+
+#[test]
+fn held_not_spam_moves_to_inquiry_and_asks_to_train_ham() {
+    let f = fixture("held-not-spam", |m| m);
+    arrive(
+        &f,
+        "inquiry-hold-b",
+        arrival("h1", "a.example", "A real question."),
+    );
+    let said = act(&f, &person(BRIAN), "held-not-spam", "h1").unwrap();
+    assert_eq!(
+        said,
+        "Moved inquiry h1 from not yet judged to your inquiries."
+    );
+    assert!(pending(&f, "inquiry-hold-b").is_empty());
+    let inquiry = pending(&f, "inquiry-b");
+    assert_eq!(ids(&inquiry), ["h1"]);
+    assert_eq!(inquiry[0]["reason"], "not-spam");
+    assert_eq!(inquiry[0]["text"], "A real question.");
+    assert_eq!(inquiry[0]["attributedTo"], BRIAN);
+    let intents = intents(&f);
+    assert_eq!(intents.len(), 1);
+    assert_eq!(intents[0]["intent"], "train-ham");
+    assert_eq!(intents[0]["inquiry"], "h1");
+    assert!(examples(&f).is_empty());
+}
+
+#[test]
+fn held_spam_moves_to_spam_and_keeps_the_example() {
+    let f = fixture("held-spam", |m| m);
+    arrive(
+        &f,
+        "inquiry-hold-b",
+        arrival("h1", "a.example", "Buy watches."),
+    );
+    let said = act(&f, &person(BRIAN), "held-spam", "h1").unwrap();
+    assert!(
+        said.starts_with("Moved inquiry h1 from not yet judged to spam"),
+        "{said}"
+    );
+    assert!(pending(&f, "inquiry-hold-b").is_empty());
+    assert_eq!(ids(&pending(&f, "inquiry-spam-b")), ["h1"]);
+    assert!(pending(&f, "inquiry-b").is_empty());
+    let kept = examples(&f);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0]["text"], "Buy watches.");
+    let intents = intents(&f);
+    assert_eq!(intents.len(), 1);
+    assert_eq!(intents[0]["intent"], "train-spam");
+}
+
+#[test]
+fn a_second_click_on_a_held_inquiry_is_already_handled() {
+    for first in ["held-not-spam", "held-spam"] {
+        for second in ["held-not-spam", "held-spam"] {
+            let f = fixture(&format!("held-twice-{first}-{second}"), |m| m);
+            arrive(&f, "inquiry-hold-b", arrival("h1", "a.example", "text"));
+            act(&f, &person(BRIAN), first, "h1").unwrap();
+            let late = act(&f, &person(CHRIS), second, "h1").unwrap_err();
+            match late {
+                Error::Conflict(message) => assert!(message.contains(BRIAN), "{message}"),
+                other => panic!("{first}/{second}: expected a Conflict, got {other:?}"),
+            }
+            assert_eq!(intents(&f).len(), 1, "no second intent");
+            assert!(examples(&f).len() <= 1);
+        }
+    }
+}
+
+#[test]
+fn held_spam_lands_confirmed_and_confirm_spam_on_it_is_already_handled() {
+    let f = fixture("held-spam-confirmed", |m| m);
+    arrive(
+        &f,
+        "inquiry-hold-b",
+        arrival("h1", "a.example", "Buy watches."),
+    );
+    act(&f, &person(BRIAN), "held-spam", "h1").unwrap();
+    let spam = pending(&f, "inquiry-spam-b");
+    assert_eq!(ids(&spam), ["h1"]);
+    assert_eq!(spam[0]["reason"], "confirmed");
+    // Confirm as spam is refused as already handled, before anything is written.
+    match act(&f, &person(BRIAN), "confirm-spam", "h1").unwrap_err() {
+        Error::Conflict(message) => assert!(message.contains("already handled"), "{message}"),
+        other => panic!("expected a Conflict, got {other:?}"),
+    }
+    assert_eq!(examples(&f).len(), 1, "no second example");
+    assert_eq!(intents(&f).len(), 1, "no second intent");
+    assert_eq!(ids(&pending(&f, "inquiry-spam-b")), ["h1"], "still in spam");
+    // Not spam still undoes it.
+    act(&f, &person(BRIAN), "not-spam", "h1").unwrap();
+    assert!(pending(&f, "inquiry-spam-b").is_empty());
+    assert_eq!(ids(&pending(&f, "inquiry-b")), ["h1"]);
+}
+
+#[test]
+fn spam_without_the_confirmed_marker_can_still_be_confirmed() {
+    let f = fixture("unconfirmed-spam", |m| m);
+    // An older spam tuple: its reason is the router's, not `confirmed`.
+    arrive(
+        &f,
+        "inquiry-spam-b",
+        arrival("s1", "a.example", "Buy watches."),
+    );
+    act(&f, &person(BRIAN), "confirm-spam", "s1").unwrap();
+    assert_eq!(examples(&f).len(), 1);
+}

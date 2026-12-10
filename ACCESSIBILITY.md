@@ -21,8 +21,8 @@ Three parts: the layers client (`src/view.rs`, `src/action.rs`), the holding sta
 
 | Output | Where | What a person reads |
 |---|---|---|
-| The pending inquiries | `urn:iki:inquiry:view:name:pending`, a whole HTML page | a count, then a section per site, each inquiry newest first: an excerpt as its heading, when it arrived, the reply address, the full message behind a disclosure, a reply link, and buttons |
-| The day's spam | `urn:iki:inquiry:view:name:spam`, a whole HTML page | a count, two tables (arrivals by site, by what sent them to spam), then each arrival: an excerpt as its heading, site, reason, time, and buttons |
+| The pending inquiries | `urn:iki:inquiry:view:name:pending`, a whole HTML page | a count, then a section per site, each inquiry newest first: an excerpt as its heading, when it arrived, the reply address, the full message behind a disclosure, a reply link, and buttons; then, when any are held, a "Not yet judged" section (its own heading, a sub-section per site) with the same fields and the buttons Not spam and Spam |
+| The day's spam | `urn:iki:inquiry:view:name:spam`, a whole HTML page | a count, two tables (arrivals by site, by what sent them to spam), then each arrival: an excerpt as its heading, site, reason in words ("a person confirmed it as spam" for one a person marked Spam while it was not yet judged), time, the full message behind a disclosure, and buttons (no "Confirm as spam" on an arrival a person already confirmed). Above them a "Days" navigation with links "Previous day, {day}" and "Next day, {day}" (no Next on today), at the host's spam view path when the mount names one; the heading names the day shown |
 | An action's answer | `urn:iki:inquiry:action:name:{action}`, one line of `text/plain` | what was done, for example "Moved inquiry a1 from spam to your inquiries." A refusal is the kernel's typed error. |
 
 The views carry no inline style (a strict CSP refuses one); the host styles
@@ -160,3 +160,4 @@ technology, if you are comfortable sharing them. Anything security-sensitive goe
 | 2026-11-14 | The edge half's text answers. |
 | 2026-11-14 | Singular, type-first layer and resource names with named keys. |
 | 2026-11-16 | No inline style in the views; the full message's line breaks come from the host's `.inquiry-message` rule. |
+| 2026-12-10 | "Not yet judged" section with Not spam and Spam; full message on spam rows; day links on the spam view (at the host's view path when set); confirmed spam reads "a person confirmed it as spam" and offers no second "Confirm as spam"; the refusal of one says "already handled". |

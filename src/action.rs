@@ -20,8 +20,15 @@ use crate::layer::{self, Inquiry};
 use crate::mount::Mount;
 use crate::vocab::is_inquiry_id;
 
-/// One action a person can take on an inquiry.
+/// The reason a spam copy carries once a person confirmed it as spam (Spam on a held
+/// inquiry). Its example is already kept, so the spam view does not offer Confirm as spam on
+/// it and the action refuses it as already handled. A spam tuple without it is unconfirmed.
+pub const CONFIRMED: &str = "confirmed";
+
+/// One action a person can take on an inquiry. Non-exhaustive: a later minor version may
+/// add an action, so a `match` outside this crate needs a wildcard arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Action {
     /// Take it from spam: no training, no example.
     Remove,
@@ -39,11 +46,17 @@ pub enum Action {
     /// Mark it handled: take it from inquiry. The view offers the `mailto:` link to write
     /// the reply itself.
     Respond,
+    /// Out to inquiry, take from holding, and an intent to train it as ham.
+    HeldNotSpam,
+    /// Add it to the examples channel (embedded, when the mount has an embedder), out to
+    /// spam marked confirmed (reason [`CONFIRMED`]), take from holding, and an intent to
+    /// train it as spam.
+    HeldSpam,
 }
 
 impl Action {
     /// Every action.
-    pub const ALL: [Action; 7] = [
+    pub const ALL: [Action; 9] = [
         Action::Remove,
         Action::NotSpam,
         Action::ConfirmSpam,
@@ -51,6 +64,8 @@ impl Action {
         Action::Block,
         Action::Unblock,
         Action::Respond,
+        Action::HeldNotSpam,
+        Action::HeldSpam,
     ];
 
     /// The action's name: the last segment of its IRI and of the path a button posts to.
@@ -63,6 +78,8 @@ impl Action {
             Action::Block => "block",
             Action::Unblock => "unblock",
             Action::Respond => "respond",
+            Action::HeldNotSpam => "held-not-spam",
+            Action::HeldSpam => "held-spam",
         }
     }
 
@@ -81,7 +98,7 @@ impl Action {
             Action::ConfirmSpam => {
                 "Adds the inquiry to the examples channel, embedded by the mount's local \
                  embedder when it has one, takes it from spam, and writes an intent to train it \
-                 as spam."
+                 as spam. Refused as already handled on spam a person already confirmed."
             }
             Action::FlagSpam => {
                 "Moves the inquiry from inquiry to spam (out the copy, then take the old), and \
@@ -92,6 +109,15 @@ impl Action {
             Action::Respond => {
                 "Marks the inquiry handled by taking it from inquiry; the reply itself is \
                  written from the view's mailto: link."
+            }
+            Action::HeldNotSpam => {
+                "Moves the inquiry from holding to inquiry (out the copy, then take the old), and \
+                 writes an intent to train it as ham."
+            }
+            Action::HeldSpam => {
+                "Adds the inquiry to the examples channel, moves it from holding to spam marked \
+                 confirmed (out the copy, then take the old), and writes an intent to train it \
+                 as spam."
             }
         }
     }
@@ -224,6 +250,12 @@ impl Endpoint for ActionEndpoint {
             }
             Action::ConfirmSpam => {
                 let old = pending(inv, &layers.spam, id).await?;
+                if old.reason.as_deref() == Some(CONFIRMED) {
+                    return Err(Error::Conflict(format!(
+                        "inquiry {id} is already handled: a person already confirmed it as \
+                         spam and its example is kept"
+                    )));
+                }
                 let embedding = embed(inv, mount, &old.text).await?;
                 layer::say(
                     inv,
@@ -253,6 +285,24 @@ impl Endpoint for ActionEndpoint {
                 layer::take(inv, &layers.inquiry, &old.subject).await?;
                 format!("Marked inquiry {id} handled.")
             }
+            Action::HeldNotSpam => {
+                let old = moved(inv, &layers.holding, &layers.inquiry, "not-spam", id).await?;
+                train(inv, mount, "train-ham", &old).await?;
+                format!("Moved inquiry {id} from not yet judged to your inquiries.")
+            }
+            Action::HeldSpam => {
+                let old = pending(inv, &layers.holding, id).await?;
+                let embedding = embed(inv, mount, &old.text).await?;
+                layer::say(
+                    inv,
+                    &layers.examples,
+                    &layer::example(&old, embedding.as_ref()),
+                )
+                .await?;
+                let old = moved(inv, &layers.holding, &layers.spam, CONFIRMED, id).await?;
+                train(inv, mount, "train-spam", &old).await?;
+                format!("Moved inquiry {id} from not yet judged to spam and kept it as an example.")
+            }
         };
         Ok(done(message))
     }
@@ -266,6 +316,8 @@ impl Endpoint for ActionEndpoint {
             Action::Block => "inquiry-block",
             Action::Unblock => "inquiry-unblock",
             Action::Respond => "inquiry-respond",
+            Action::HeldNotSpam => "inquiry-held-not-spam",
+            Action::HeldSpam => "inquiry-held-spam",
         }
     }
 

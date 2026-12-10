@@ -38,11 +38,13 @@ The layer host accepts at most 24 lowercase letters, digits or hyphens. Owners o
 digit. Longer owner identities need explicitly configured layer names.
 `Policy::for_owner` uses the same names and validation.
 
-The client's data resources are `urn:iki:inquiry:data:pending:site:{key}` (the site encoded
+The client's data resources are `urn:iki:inquiry:data:pending:site:{key}` and
+`urn:iki:inquiry:data:held:site:{key}` (the site encoded
 as lowercase UTF-8 hex) and `urn:iki:inquiry:data:spam:date:{day}:part:{part}` (`site`,
 `reason` or `item`). Templates and rendered parts share `urn:iki:inquiry:template:name:{name}`:
-`pending-section`, `pending-row`, `spam-body`, `spam-row`, `count-row`,
-`pending-section-rendered` and `spam-body-rendered`. The iterator is
+`pending-section`, `pending-row`, `held-section`, `held-row`, `spam-body`, `spam-row`,
+`spam-row-confirmed`, `count-row`, `pending-section-rendered`, `held-section-rendered`,
+`spam-body-rendered`, `spam-row-rendered` and `spam-row-confirmed-rendered`. The iterator is
 `urn:iki:inquiry:function:name:each`; shapes are `urn:iki:inquiry:shape:name:{name}`
 (`inquiry`, `spam-example`, `intent`).
 
@@ -94,18 +96,25 @@ the stage compares only examples the same model and digest embedded.
 A host mounts it with `ikigai_inquiry::space(Mount::new(Layers::for_owner("brian")?))` and
 adds only routing and sign-in. Per mount: whose layers (`Layers`), which identity acts
 (`Mount::acting_as`), which views show (`Mount::views`), where buttons post
-(`Mount::action_base`, default `/inquiry/action/name/`), and an optional local embedder (`Mount::embedder`).
+(`Mount::action_base`, default `/inquiry/action/name/`), where the host serves the spam view, for
+its day links (`Mount::spam_view_path`; unset, the links are relative `?day=…`), and an optional
+local embedder (`Mount::embedder`).
 
 | resource | verb | what it is |
 | --- | --- | --- |
-| `urn:iki:inquiry:view:name:pending` | Source | the pending inquiries, by site, newest first |
-| `urn:iki:inquiry:view:name:spam` | Source | one day's spam (`day=YYYY-MM-DD`, today by default): arrivals by site and by what sent them there, one-line excerpts |
+| `urn:iki:inquiry:view:name:pending` | Source | the pending inquiries, by site, newest first; then the held ones, "Not yet judged" |
+| `urn:iki:inquiry:view:name:spam` | Source | one day's spam (`day=YYYY-MM-DD`, today by default): arrivals by site and by what sent them there, each with its full message, and links to the days either side |
 | `urn:iki:inquiry:action:name:remove` | Sink | take from spam; no training, no example |
 | `urn:iki:inquiry:action:name:not-spam` | Sink | out to inquiry, take from spam, intent `train-ham` |
 | `urn:iki:inquiry:action:name:confirm-spam` | Sink | an example in the examples channel (embedded when the mount has an embedder), take from spam, intent `train-spam` |
 | `urn:iki:inquiry:action:name:flag-spam` | Sink | out to spam, take from inquiry, intent `train-spam` |
 | `urn:iki:inquiry:action:name:block`, `…:unblock` | Sink | an intent for the edge's block set |
 | `urn:iki:inquiry:action:name:respond` | Sink | take from inquiry: handled (the view offers the `mailto:` link) |
+| `urn:iki:inquiry:action:name:held-not-spam` | Sink | out to inquiry, take from holding, intent `train-ham` |
+| `urn:iki:inquiry:action:name:held-spam` | Sink | an example in the examples channel, out to spam marked `confirmed`, take from holding, intent `train-spam` |
+
+`confirm-spam` on spam marked `confirmed` is a Conflict (already handled): its example is
+already kept, and the spam view does not offer the button on it.
 
 The views carry no inline style, so a host can serve them under a strict CSP (`style-src 'self'`). A host styles one class: `.inquiry-message { white-space: pre-line; }` keeps a message's line breaks in its "Full message" disclosure; without it the text still reads, run together.
 

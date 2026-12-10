@@ -99,6 +99,7 @@ pub fn reason(word: Option<&str>) -> String {
         Some("model") => "the local model".to_string(),
         Some("flagged") => "a person flagged it".to_string(),
         Some("not-spam") => "a person marked it not spam".to_string(),
+        Some("confirmed") => "a person confirmed it as spam".to_string(),
         Some(other) => other.to_string(),
         None => "not recorded".to_string(),
     }

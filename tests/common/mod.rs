@@ -45,6 +45,7 @@ pub fn person_scopes() -> Vec<String> {
         }
     }
     scopes.push("urn:cap:layer:read:inquiry-hold-b".into());
+    scopes.push("urn:cap:layer:take:inquiry-hold-b".into());
     scopes.push("urn:cap:layer:say:inquiry-example-b".into());
     scopes.push("urn:cap:layer:out:inquiry-intent-b".into());
     scopes.push("urn:cap:test:embed".into());

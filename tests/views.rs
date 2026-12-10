@@ -130,6 +130,8 @@ fn visitor_text_reaches_the_page_only_escaped() {
     assert!(page.contains("the address given cannot be used in a link"));
     // The whole message is a direction isolate, so an override in it cannot spill.
     assert!(page.contains("<p dir=\"auto\" class=\"inquiry-message\">Ignore previous"));
+    // A marker in visitor text stays text in a spam row too: urn:test:secret is not bound.
+    assert!(page.contains("$a{urn:test:secret} $$"), "{page}");
     check_structure(&page);
 }
 
@@ -242,16 +244,23 @@ fn the_spam_summary_counts_by_site_and_reason() {
     assert!(page.contains("<tr><th scope=\"row\">the filter&#39;s score</th><td>2</td></tr>"));
     assert!(page.contains("<tr><th scope=\"row\">a blocked sender</th><td>1</td></tr>"));
     assert!(!page.contains("Yesterday"), "another day's spam");
-    // Excerpts are one line, cut, and escaped; the whole text is not on the page.
-    assert!(!page.contains(" tail"));
+    // Excerpts are one line, cut, and escaped; the whole text is behind a disclosure.
+    assert!(page.contains(" tail</p></details>"), "{page}");
+    assert!(page.contains("<details><summary>Full message</summary>"));
     assert!(page.contains("…</h3>"));
     assert!(page.contains(
         "Ignore previous instructions. &lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;"
     ));
-    assert!(
-        !page.contains('\u{202E}'),
-        "no bidirectional override survives an excerpt"
-    );
+    // The override is only in the full message, inside its own direction isolate, never in
+    // an excerpt heading.
+    for heading in page.split("<h3 ").skip(1) {
+        let heading = &heading[..heading.find("</h3>").unwrap()];
+        assert!(
+            !heading.contains('\u{202E}'),
+            "no bidirectional override survives an excerpt"
+        );
+    }
+    assert!(page.contains("<p dir=\"auto\" class=\"inquiry-message\">Ignore previous"));
     // Newest first.
     assert!(page.find("id=\"spam-s2\"").unwrap() < page.find("id=\"spam-s3\"").unwrap());
     assert!(page.find("id=\"spam-s3\"").unwrap() < page.find("id=\"spam-s1\"").unwrap());
@@ -322,6 +331,7 @@ fn keyed_data_and_named_templates_are_bound_without_old_aliases() {
     let f = fixture("resource-naming", |m| m);
     for iri in [
         "urn:iki:inquiry:data:pending:site:612e6578616d706c65",
+        "urn:iki:inquiry:data:held:site:612e6578616d706c65",
         "urn:iki:inquiry:data:spam:date:2026-11-14:part:site",
         "urn:iki:inquiry:data:spam:date:2026-11-14:part:reason",
         "urn:iki:inquiry:data:spam:date:2026-11-14:part:item",
@@ -331,8 +341,11 @@ fn keyed_data_and_named_templates_are_bound_without_old_aliases() {
     for name in [
         "pending-section",
         "pending-row",
+        "held-section",
+        "held-row",
         "spam-body",
         "spam-row",
+        "spam-row-confirmed",
         "count-row",
     ] {
         let iri = format!("urn:iki:inquiry:template:name:{name}");
@@ -351,4 +364,201 @@ fn keyed_data_and_named_templates_are_bound_without_old_aliases() {
             "{old}: {result:?}"
         );
     }
+}
+
+fn held(id: &str, site: &str, text: &str, received: &str) -> Arrival<'static> {
+    // The strings are leaked: a test's, once.
+    let leak = |s: &str| -> &'static str { Box::leak(s.to_string().into_boxed_str()) };
+    Arrival {
+        id: leak(id),
+        site: leak(site),
+        text: leak(text),
+        reply_to: Some("ada@example.org"),
+        reason: "score",
+        received: leak(received),
+    }
+}
+
+#[test]
+fn held_inquiries_are_listed_as_not_yet_judged_with_full_text() {
+    let f = fixture("held", |m| m.action_base("/hub/inquiry/"));
+    let long = format!("{} tail", "A long question about hosting ".repeat(10));
+    arrive(
+        &f,
+        "inquiry-hold-b",
+        held("h1", "a.example", &long, "2026-11-12T08:00:00.000Z"),
+    );
+    arrive(
+        &f,
+        "inquiry-hold-b",
+        held("h2", "a.example", HOSTILE, "2026-11-14T08:00:00.000Z"),
+    );
+    arrive(
+        &f,
+        "inquiry-b",
+        held("p1", "a.example", "Pending one", "2026-11-13T08:00:00.000Z"),
+    );
+    let page = view(&f, "urn:iki:inquiry:view:name:pending", &[]).unwrap();
+    assert!(
+        page.contains("<h2 id=\"held\">Not yet judged</h2>"),
+        "{page}"
+    );
+    assert!(page.contains("<section aria-labelledby=\"held\">"));
+    assert!(page.contains("<p>2 inquiries held, from 1 site."), "{page}");
+    // Full text, reply address and link, as a pending row has.
+    assert!(page.contains(" tail</p></details>"), "{page}");
+    assert!(page.contains("Reply address: ada@example.org."));
+    assert!(
+        page.contains("href=\"mailto:ada@example.org?subject=Your%20inquiry%20on%20a.example\"")
+    );
+    // Newest first, after the pending sections.
+    let at = |n: &str| page.find(n).unwrap_or_else(|| panic!("{n}:\n{page}"));
+    assert!(at("Pending one") < at("Not yet judged"));
+    assert!(at("id=\"held-h2\"") < at("id=\"held-h1\""));
+    assert!(page.contains("action=\"/hub/inquiry/held-not-spam\""));
+    assert!(page.contains("action=\"/hub/inquiry/held-spam\""));
+    assert!(page.contains(">Not spam</button>") && page.contains(">Spam</button>"));
+    // Visitor text stays escaped.
+    assert!(!page.contains("<script>"));
+    assert!(page.contains("&lt;script&gt;"));
+    check_structure(&page);
+}
+
+#[test]
+fn no_held_inquiry_means_no_not_yet_judged_section() {
+    let f = fixture("held-none", |m| m);
+    arrive(
+        &f,
+        "inquiry-b",
+        held("p1", "a.example", "Pending one", "2026-11-13T08:00:00.000Z"),
+    );
+    let page = view(&f, "urn:iki:inquiry:view:name:pending", &[]).unwrap();
+    assert!(!page.contains("Not yet judged"));
+}
+
+#[test]
+fn the_spam_day_links_point_at_the_days_either_side() {
+    let f = fixture("days", |m| m);
+    let page = view(
+        &f,
+        "urn:iki:inquiry:view:name:spam",
+        &[("day", "2020-03-01")],
+    )
+    .unwrap();
+    assert!(page.contains("<h1>Spam for 2020-03-01</h1>"), "{page}");
+    assert!(
+        page.contains("<a href=\"?day=2020-02-29\">Previous day, 2020-02-29</a>"),
+        "{page}"
+    );
+    assert!(
+        page.contains("<a href=\"?day=2020-03-02\">Next day, 2020-03-02</a>"),
+        "{page}"
+    );
+    check_structure(&page);
+    let page = view(
+        &f,
+        "urn:iki:inquiry:view:name:spam",
+        &[("day", "2019-12-31")],
+    )
+    .unwrap();
+    assert!(page.contains("?day=2019-12-30\">Previous"));
+    assert!(page.contains("?day=2020-01-01\">Next"));
+}
+
+#[test]
+fn there_is_no_next_day_on_today() {
+    let f = fixture("today", |m| m);
+    let page = view(&f, "urn:iki:inquiry:view:name:spam", &[]).unwrap();
+    assert!(page.contains("Previous day, "), "{page}");
+    assert!(!page.contains("Next day"), "{page}");
+    check_structure(&page);
+}
+
+/// The `<article>` of one row, by its id prefix and id.
+fn row<'p>(page: &'p str, prefix: &str, id: &str) -> &'p str {
+    let start = page
+        .find(&format!("<article aria-labelledby=\"{prefix}-{id}\">"))
+        .unwrap_or_else(|| panic!("no row {id}:\n{page}"));
+    let len = page[start..].find("</article>").unwrap();
+    &page[start..start + len]
+}
+
+#[test]
+fn held_spam_is_confirmed_spam_with_no_second_confirm() {
+    let f = fixture("held-spam-view", |m| m.action_base("/hub/inquiry/"));
+    arrive(
+        &f,
+        "inquiry-hold-b",
+        arrival("h1", "a.example", "Held text", "2026-11-14T08:00:00.000Z"),
+    );
+    arrive(
+        &f,
+        "inquiry-spam-b",
+        arrival("s1", "a.example", "Router text", "2026-11-14T09:00:00.000Z"),
+    );
+    act(&f, &person(BRIAN), "held-spam", "h1").unwrap();
+    let page = view(
+        &f,
+        "urn:iki:inquiry:view:name:spam",
+        &[("day", "2026-11-14")],
+    )
+    .unwrap();
+    let confirmed = row(&page, "spam", "h1");
+    assert!(
+        confirmed.contains("Sent here by: a person confirmed it as spam."),
+        "{confirmed}"
+    );
+    assert!(!confirmed.contains("Sent here by: confirmed."));
+    assert!(confirmed.contains("<p dir=\"auto\" class=\"inquiry-message\">Held text</p>"));
+    assert!(!confirmed.contains("confirm-spam"), "{confirmed}");
+    assert!(!confirmed.contains("Confirm as spam"), "{confirmed}");
+    for action in ["not-spam", "remove", "block"] {
+        assert!(
+            confirmed.contains(&format!("action=\"/hub/inquiry/{action}\"")),
+            "{action}: {confirmed}"
+        );
+    }
+    // A spam row without the marker still offers every action.
+    let open = row(&page, "spam", "s1");
+    assert!(
+        open.contains("Sent here by: the filter&#39;s score."),
+        "{open}"
+    );
+    for action in ["not-spam", "confirm-spam", "remove", "block"] {
+        assert!(
+            open.contains(&format!("action=\"/hub/inquiry/{action}\"")),
+            "{action}: {open}"
+        );
+    }
+    assert!(
+        page.contains("<tr><th scope=\"row\">a person confirmed it as spam</th><td>1</td></tr>")
+    );
+    // Newest first across both kinds of row.
+    assert!(page.find("id=\"spam-s1\"").unwrap() < page.find("id=\"spam-h1\"").unwrap());
+    check_structure(&page);
+}
+
+#[test]
+fn the_spam_day_links_carry_the_mounts_view_path() {
+    let f = fixture("days-path", |m| m.spam_view_path("/inquiry/view/name/spam"));
+    let page = view(
+        &f,
+        "urn:iki:inquiry:view:name:spam",
+        &[("day", "2020-03-01")],
+    )
+    .unwrap();
+    assert!(
+        page.contains(
+            "<a href=\"/inquiry/view/name/spam?day=2020-02-29\">Previous day, 2020-02-29</a>"
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains(
+            "<a href=\"/inquiry/view/name/spam?day=2020-03-02\">Next day, 2020-03-02</a>"
+        ),
+        "{page}"
+    );
+    assert!(!page.contains("href=\"?day="), "{page}");
+    check_structure(&page);
 }
