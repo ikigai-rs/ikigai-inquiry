@@ -36,6 +36,12 @@ pub(crate) const SPAM_ROW_CONFIRMED: &str =
     "urn:iki:inquiry:template:name:spam-row-confirmed-rendered";
 pub(crate) const SPAM_ROW_CONFIRMED_TEMPLATE: &str =
     "urn:iki:inquiry:template:name:spam-row-confirmed";
+pub(crate) const SPAM_DAY: &str = "urn:iki:inquiry:template:name:spam-day-rendered";
+pub(crate) const SPAM_DAY_TEMPLATE: &str = "urn:iki:inquiry:template:name:spam-day";
+pub(crate) const SPAM_DAY_CURRENT: &str = "urn:iki:inquiry:template:name:spam-day-current-rendered";
+pub(crate) const SPAM_DAY_CURRENT_TEMPLATE: &str = "urn:iki:inquiry:template:name:spam-day-current";
+/// Every day with spam waiting, with its count: the set the per-day parts divide.
+pub(crate) const SPAM_DAYS: &str = "urn:iki:inquiry:data:spam:date";
 
 /// The templates, by IRI: `(iri, endpoint name, text)`.
 pub(crate) fn templates(mount: &Mount) -> Vec<(&'static str, &'static str, String)> {
@@ -129,6 +135,16 @@ pub(crate) fn templates(mount: &Mount) -> Vec<(&'static str, &'static str, Strin
         form(Action::Remove, "Remove", "spam"),
         form(Action::Block, "Block sender", "spam"),
     ]);
+    // A link to a day with spam waiting, at the mount's spam view path (relative when it has
+    // none), as the previous and next links are; the day being shown is the current page.
+    let path =
+        ikigai_fn::escape_markers(&attr(mount.spam_view_path.as_deref().unwrap_or_default()));
+    let spam_day = |current: &str| {
+        format!(
+            "<li><a href=\"{path}?day=$h{{{{day}}}}\"{current}>$h{{{{day}}}}: \
+             $h{{{{count}}}} waiting</a></li>\n"
+        )
+    };
     let count_row = "<tr><th scope=\"row\">$h{{label}}</th><td>$h{{count}}</td></tr>\n".to_string();
     vec![
         (
@@ -162,6 +178,12 @@ pub(crate) fn templates(mount: &Mount) -> Vec<(&'static str, &'static str, Strin
             "urn:iki:inquiry:template:name:count-row",
             "inquiry-ui-count-row",
             count_row,
+        ),
+        (SPAM_DAY_TEMPLATE, "inquiry-ui-spam-day", spam_day("")),
+        (
+            SPAM_DAY_CURRENT_TEMPLATE,
+            "inquiry-ui-spam-day-current",
+            spam_day(" aria-current=\"page\""),
         ),
     ]
 }
@@ -269,11 +291,53 @@ pub(crate) struct SpamData(pub(crate) Arc<Mount>);
 
 async fn days_spam(inv: &Invocation<'_>, mount: &Mount, day: &str) -> Result<Vec<Inquiry>> {
     let all = layer::pending(inv, &mount.layers.spam).await?;
-    Ok(newest_first(
+    Ok(of_day(all, day))
+}
+
+/// The arrivals of `day`, newest first.
+fn of_day(all: Vec<Inquiry>, day: &str) -> Vec<Inquiry> {
+    newest_first(
         all.into_iter()
             .filter(|i| i.received.starts_with(day))
             .collect(),
-    ))
+    )
+}
+
+/// The UTC days `all` arrived on, newest first, each with how many arrived on it. Only the
+/// day of each arrival is read: nothing it says, nor who sent it.
+fn waiting_days(all: &[Inquiry]) -> Vec<(String, usize)> {
+    let mut by: BTreeMap<&str, usize> = BTreeMap::new();
+    for day in all.iter().filter_map(|i| i.received.get(..10)) {
+        if check_day(day).is_ok() {
+            *by.entry(day).or_default() += 1;
+        }
+    }
+    by.into_iter()
+        .rev()
+        .map(|(day, n)| (day.to_string(), n))
+        .collect()
+}
+
+/// Every UTC day with spam waiting, newest first: `urn:iki:inquiry:data:spam:date`, rows of
+/// `day` and `count`.
+pub(crate) struct SpamDays(pub(crate) Arc<Mount>);
+
+#[async_trait]
+impl Endpoint for SpamDays {
+    async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
+        check_acting(&self.0, inv, Verb::Source)?;
+        let all = layer::pending(inv, &self.0.layers.spam).await?;
+        Ok(rows(
+            waiting_days(&all)
+                .into_iter()
+                .map(|(day, n)| json!({ "day": day, "count": n.to_string() }))
+                .collect(),
+        ))
+    }
+
+    fn name(&self) -> &str {
+        "inquiry-data-spam-days"
+    }
 }
 
 fn counts(labels: impl Iterator<Item = String>) -> Vec<Value> {
@@ -413,6 +477,38 @@ fn day_links(path: Option<&str>, day: &str, today: Option<&str>) -> String {
     format!("<nav aria-label=\"Days\">\n<ul>\n{links}</ul>\n</nav>\n")
 }
 
+/// The days with spam waiting, each a link with its count, in a disclosure whose summary is the
+/// total: open when the day shown has none, so the way on is in view. With nothing waiting on
+/// any day, one sentence says so.
+async fn day_list(
+    inv: &Invocation<'_>,
+    days: &[(String, usize)],
+    shown: &str,
+    open: bool,
+) -> Result<String> {
+    if days.is_empty() {
+        return Ok("<p>No spam is waiting on any day.</p>\n".to_string());
+    }
+    let total: usize = days.iter().map(|(_, n)| n).sum();
+    let mut list = format!(
+        "<nav aria-label=\"Days with spam waiting\">\n<details{}>\n<summary>{total} waiting on {}\
+         </summary>\n<ul>\n",
+        if open { " open=\"open\"" } else { "" },
+        plural(days.len(), "day", "days"),
+    );
+    for (day, n) in days {
+        let template = if day == shown {
+            SPAM_DAY_CURRENT
+        } else {
+            SPAM_DAY
+        };
+        let count = n.to_string();
+        list.push_str(&fill(inv, template, &[("day", day), ("count", &count)]).await?);
+    }
+    list.push_str("</ul>\n</details>\n</nav>\n");
+    Ok(list)
+}
+
 fn page(title: &str, body: &str) -> Representation {
     let title = html_text(title);
     let html = format!(
@@ -527,10 +623,14 @@ impl Endpoint for SpamView {
             Err(e) => return Err(e),
         };
         check_day(&day)?;
-        let spam = days_spam(inv, &self.0, &day).await?;
+        // One read of the spam layer serves both the list of days and the day's arrivals.
+        let all = layer::pending(inv, &self.0.layers.spam).await?;
+        let days = waiting_days(&all);
+        let spam = of_day(all, &day);
         let title = format!("Spam for {day}");
         let today = inv.now().map(|t| utc_day(t.as_millis()));
-        let nav = day_links(self.0.spam_view_path.as_deref(), &day, today.as_deref());
+        let mut nav = day_links(self.0.spam_view_path.as_deref(), &day, today.as_deref());
+        nav.push_str(&day_list(inv, &days, &day, spam.is_empty()).await?);
         let body = if spam.is_empty() {
             format!("{nav}<p>No spam arrived on {day} that is still waiting.</p>\n")
         } else {
@@ -575,7 +675,8 @@ impl Endpoint for SpamView {
                 "One day's spam still waiting in the mount's spam layer: arrivals by site and by \
                  what sent them there, each arrival with a one-line excerpt, its full message \
                  and a button per action (no Confirm as spam on one a person already \
-                 confirmed), and links to the days either side.",
+                 confirmed), links to the days either side, and a list of every day with \
+                 spam waiting and how much.",
             )
             .verb(Verb::Source)
             .input(

@@ -40,11 +40,15 @@ digit. Longer owner identities need explicitly configured layer names.
 
 The client's data resources are `urn:iki:inquiry:data:pending:site:{key}` and
 `urn:iki:inquiry:data:held:site:{key}` (the site encoded
-as lowercase UTF-8 hex) and `urn:iki:inquiry:data:spam:date:{day}:part:{part}` (`site`,
-`reason` or `item`). Templates and rendered parts share `urn:iki:inquiry:template:name:{name}`:
+as lowercase UTF-8 hex), `urn:iki:inquiry:data:spam:date:{day}:part:{part}` (`site`,
+`reason` or `item`), and `urn:iki:inquiry:data:spam:date`, the whole set those parts divide:
+one row per UTC day with spam waiting, newest first, with `day` (`YYYY-MM-DD`) and `count`
+(a day with nothing waiting is not a row). Templates and rendered parts share
+`urn:iki:inquiry:template:name:{name}`:
 `pending-section`, `pending-row`, `held-section`, `held-row`, `spam-body`, `spam-row`,
-`spam-row-confirmed`, `count-row`, `pending-section-rendered`, `held-section-rendered`,
-`spam-body-rendered`, `spam-row-rendered` and `spam-row-confirmed-rendered`. The iterator is
+`spam-row-confirmed`, `count-row`, `spam-day`, `spam-day-current`, `pending-section-rendered`,
+`held-section-rendered`, `spam-body-rendered`, `spam-row-rendered`,
+`spam-row-confirmed-rendered`, `spam-day-rendered` and `spam-day-current-rendered`. The iterator is
 `urn:iki:inquiry:function:name:each`; shapes are `urn:iki:inquiry:shape:name:{name}`
 (`inquiry`, `spam-example`, `intent`).
 
@@ -97,13 +101,14 @@ A host mounts it with `ikigai_inquiry::space(Mount::new(Layers::for_owner("brian
 adds only routing and sign-in. Per mount: whose layers (`Layers`), which identity acts
 (`Mount::acting_as`), which views show (`Mount::views`), where buttons post
 (`Mount::action_base`, default `/inquiry/action/name/`), where the host serves the spam view, for
-its day links (`Mount::spam_view_path`; unset, the links are relative `?day=…`), and an optional
+its day links and the links of its list of days (`Mount::spam_view_path`; unset, the links are
+relative `?day=…`), and an optional
 local embedder (`Mount::embedder`).
 
 | resource | verb | what it is |
 | --- | --- | --- |
 | `urn:iki:inquiry:view:name:pending` | Source | the pending inquiries, by site, newest first; then the held ones, "Not yet judged" |
-| `urn:iki:inquiry:view:name:spam` | Source | one day's spam (`day=YYYY-MM-DD`, today by default): arrivals by site and by what sent them there, each with its full message, and links to the days either side |
+| `urn:iki:inquiry:view:name:spam` | Source | one day's spam (`day=YYYY-MM-DD`, today by default): arrivals by site and by what sent them there, each with its full message, links to the days either side, and every day with spam waiting and how much ("2026-12-23: 6 waiting") under a total ("115 waiting on 34 days") |
 | `urn:iki:inquiry:action:name:remove` | Sink | take from spam; no training, no example |
 | `urn:iki:inquiry:action:name:not-spam` | Sink | out to inquiry, take from spam, intent `train-ham` |
 | `urn:iki:inquiry:action:name:confirm-spam` | Sink | an example in the examples channel (embedded when the mount has an embedder), take from spam, intent `train-spam` |

@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- The spam view lists every UTC day with spam waiting, newest first, under the previous and
+  next links: each day a link with its count in words ("2026-12-23: 6 waiting"), at
+  `Mount::spam_view_path` like the day links, the day shown marked `aria-current="page"`. The
+  list is in a disclosure whose summary is the total ("115 waiting on 34 days"), open when the
+  day shown has no spam; with nothing waiting on any day the view says so in one sentence and
+  draws no list. The view still reads the spam layer the same number of times per request (3
+  with spam on the day shown, 1 without), whatever the number of days.
+- A data resource `urn:iki:inquiry:data:spam:date`: one row per UTC day with spam waiting,
+  newest first, with `day` and `count`.
+- Two templates, `spam-day` and `spam-day-current` (rendered at `…-rendered`).
+
+Upgrade: additive. No persisted shape and no grant changes: the list comes from the same read
+of the spam layer the view already makes, so a grant that showed the spam view still does.
+
 ## 0.4.0
 
 **Breaking.** `Action` gained the variants `HeldNotSpam` and `HeldSpam`, and `Action` was an

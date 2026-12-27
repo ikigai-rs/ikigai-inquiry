@@ -10,7 +10,7 @@ conformance claim. Adapted from the
 | Status | Evaluation in progress. No conformance claim. |
 | Owner | the maintainers of this repository |
 | Report a barrier | [a GitHub issue](https://github.com/ikigai-rs/ikigai-inquiry/issues/new?labels=accessibility) with the `accessibility` label; anything security-sensitive through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-inquiry/security/advisories/new) |
-| Last reviewed | 2026-11-14 |
+| Last reviewed | 2026-12-27 |
 
 ## What it emits that people read
 
@@ -22,7 +22,7 @@ Three parts: the layers client (`src/view.rs`, `src/action.rs`), the holding sta
 | Output | Where | What a person reads |
 |---|---|---|
 | The pending inquiries | `urn:iki:inquiry:view:name:pending`, a whole HTML page | a count, then a section per site, each inquiry newest first: an excerpt as its heading, when it arrived, the reply address, the full message behind a disclosure, a reply link, and buttons; then, when any are held, a "Not yet judged" section (its own heading, a sub-section per site) with the same fields and the buttons Not spam and Spam |
-| The day's spam | `urn:iki:inquiry:view:name:spam`, a whole HTML page | a count, two tables (arrivals by site, by what sent them to spam), then each arrival: an excerpt as its heading, site, reason in words ("a person confirmed it as spam" for one a person marked Spam while it was not yet judged), time, the full message behind a disclosure, and buttons (no "Confirm as spam" on an arrival a person already confirmed). Above them a "Days" navigation with links "Previous day, {day}" and "Next day, {day}" (no Next on today), at the host's spam view path when the mount names one; the heading names the day shown |
+| The day's spam | `urn:iki:inquiry:view:name:spam`, a whole HTML page | a count, two tables (arrivals by site, by what sent them to spam), then each arrival: an excerpt as its heading, site, reason in words ("a person confirmed it as spam" for one a person marked Spam while it was not yet judged), time, the full message behind a disclosure, and buttons (no "Confirm as spam" on an arrival a person already confirmed). Above them a "Days" navigation with links "Previous day, {day}" and "Next day, {day}" (no Next on today), at the host's spam view path when the mount names one; under it a "Days with spam waiting" navigation: a disclosure whose summary is the total in words ("115 waiting on 34 days"), open when the day shown has no spam and closed otherwise, holding one link per day with spam waiting, newest first, with the date and the count in words ("2026-12-23: 6 waiting"), the day shown marked `aria-current="page"`; with nothing waiting on any day, the sentence "No spam is waiting on any day." and no list; the heading names the day shown |
 | An action's answer | `urn:iki:inquiry:action:name:{action}`, one line of `text/plain` | what was done, for example "Moved inquiry a1 from spam to your inquiries." A refusal is the kernel's typed error. |
 
 The views carry no inline style (a strict CSP refuses one); the host styles
@@ -32,7 +32,9 @@ The views carry no inline style (a strict CSP refuses one); the host styles
 Buttons post by default to `/inquiry/action/name/{action}`. The templates and rendered
 parts share `urn:iki:inquiry:template:name:{name}`; their data comes from
 `urn:iki:inquiry:data:pending:site:{key}` (a hex-encoded site) and
-`urn:iki:inquiry:data:spam:date:{day}:part:{part}` (`site`, `reason`, `item`).
+`urn:iki:inquiry:data:spam:date:{day}:part:{part}` (`site`, `reason`, `item`) and
+`urn:iki:inquiry:data:spam:date` (`day`, `count`: the days with spam waiting, which carry no
+word an inquiry or its sender wrote).
 An invalid spam part names these three choices in its error sentence.
 
 Layer names in answers are `inquiry-{owner}`, `inquiry-spam-{owner}`,
@@ -66,8 +68,15 @@ keyed data resources, named templates, form targets and removal of old aliases.
   reorder the page around it.
 - **A reply link only to a plain address.** An address that is not one plain
   `local@domain` is shown as text, and the link says in words that it cannot be used.
-- **Empty states in words**: "No inquiries are waiting." and "No spam arrived on
-  2026-11-14 that is still waiting."
+- **Where you are, in words.** In the list of days with spam waiting, the day shown is
+  marked `aria-current="page"`, so a screen reader announces it as the current page; its
+  state (open or closed) is the native `<details>`, which browsers expose to assistive technology as
+  expanded or collapsed, and its summary says the total ("115 waiting on 34 days") either
+  way. It is closed when the day shown has spam, so a long list (100 days or more) does not
+  stand between the links and the day's arrivals, and open when the day shown has none, so
+  the way to a day that has some is in view.
+- **Empty states in words**: "No inquiries are waiting.", "No spam arrived on
+  2026-11-14 that is still waiting." and "No spam is waiting on any day."
 - Every button is a real `<button>` in a `<form method="post">`, so it works from the
   keyboard and without script.
 
@@ -79,7 +88,12 @@ no skipped heading level, unique ids, every `aria-labelledby` and `aria-describe
 an element that exists, every button and link having words, every form posting, every
 `<th>` having a `scope`. It also checks that hostile text (markup, quotes, a template
 marker, a right-to-left override, an address built to break out of an attribute) reaches
-the page only escaped. `tests/actions.rs` pins each action's message.
+the page only escaped. For the spam view's list of days it checks the exact words of the
+total and of each link, the singular ("1 waiting on 1 day"), that only the day shown is
+`aria-current="page"`, that the disclosure is open exactly when the day shown has no spam,
+the sentence when nothing waits, the link path with and without the mount's view path, a
+store of 105 arrivals, and that no text, site, address or id of an inquiry reaches the list.
+`tests/actions.rs` pins each action's message.
 
 #### Not yet known
 
@@ -161,3 +175,4 @@ technology, if you are comfortable sharing them. Anything security-sensitive goe
 | 2026-11-14 | Singular, type-first layer and resource names with named keys. |
 | 2026-11-16 | No inline style in the views; the full message's line breaks come from the host's `.inquiry-message` rule. |
 | 2026-12-10 | "Not yet judged" section with Not spam and Spam; full message on spam rows; day links on the spam view (at the host's view path when set); confirmed spam reads "a person confirmed it as spam" and offers no second "Confirm as spam"; the refusal of one says "already handled". |
+| 2026-12-27 | The spam view's list of days with spam waiting: a disclosure with the total as its summary, a link per day with its count in words, the day shown marked current, and the empty state in a sentence. |
