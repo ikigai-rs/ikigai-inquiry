@@ -1339,6 +1339,23 @@ fn remove_says_when_another_copy_is_pending() {
     assert_eq!(ids(&f, "inquiry-hold-b"), ["h1"]);
 }
 
+/// A page of examples whose messages are gone (every one confirmed before this version) reads the
+/// inquiry layer once, not once a row: the layer may be on another machine.
+#[test]
+fn a_page_reads_the_inquiry_layer_once_however_many_rows_it_has() {
+    let mut counts = Vec::new();
+    for rows in [1, 20] {
+        let (f, reads) = common::fixture_counting(&format!("reads-{rows}"), |m| m, "inquiry-b");
+        for k in 0..rows {
+            say_example(&f, &format!("old{k}"), "Invented message.");
+        }
+        reads.store(0, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(view(&f).matches("<article").count(), rows);
+        counts.push(reads.load(std::sync::atomic::Ordering::SeqCst));
+    }
+    assert_eq!(counts, [2, 2], "its pending tuples and its receipts");
+}
+
 // --- Point 8: randomized presses of what the pages offer ---------------------------------
 
 /// A small fixed-seed generator (xorshift64*), so a failure is the same on every run.

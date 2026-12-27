@@ -460,28 +460,60 @@ pub async fn made_since(
     kind: &str,
     since: &str,
 ) -> Result<Vec<Inquiry>> {
-    let mut all: Vec<Inquiry> = pending_nodes(inv, layer)
-        .await?
-        .iter()
-        .filter(|node| stamped_since(node, since))
-        .filter_map(inquiry)
-        .filter(|i| copied_from(&i.subject, layer, id, kind).is_some())
-        .collect();
-    for taken in receipts(inv, layer).await? {
-        if copied_from(&taken.subject, layer, id, kind).is_none() {
-            continue;
-        }
-        let graph = receipt(inv, &taken.receipt).await?;
-        if let Some(copy) = graph
-            .iter()
-            .filter(|node| node.get("@id").and_then(Value::as_str) == Some(&taken.subject))
-            .filter(|node| stamped_since(node, since))
-            .find_map(inquiry)
-        {
-            all.push(copy);
-        }
+    let made = Made::read(inv, layer).await?;
+    made.since(inv, id, kind, since).await
+}
+
+/// What [`made_since`] looks through: one layer's pending tuples and its list of receipts, read
+/// once, so a page asks about every row without reading the layer again.
+pub struct Made {
+    layer: String,
+    pending: Vec<Value>,
+    taken: Vec<Taken>,
+}
+
+impl Made {
+    /// Read `layer`.
+    pub async fn read(inv: &Invocation<'_>, layer: &str) -> Result<Made> {
+        Ok(Made {
+            layer: layer.to_string(),
+            pending: pending_nodes(inv, layer).await?,
+            taken: receipts(inv, layer).await?,
+        })
     }
-    Ok(all)
+
+    /// [`made_since`], over what was read.
+    pub async fn since(
+        &self,
+        inv: &Invocation<'_>,
+        id: &str,
+        kind: &str,
+        since: &str,
+    ) -> Result<Vec<Inquiry>> {
+        let layer = self.layer.as_str();
+        let mut all: Vec<Inquiry> = self
+            .pending
+            .iter()
+            .filter(|node| stamped_since(node, since))
+            .filter_map(inquiry)
+            .filter(|i| copied_from(&i.subject, layer, id, kind).is_some())
+            .collect();
+        for taken in &self.taken {
+            if copied_from(&taken.subject, layer, id, kind).is_none() {
+                continue;
+            }
+            let graph = receipt(inv, &taken.receipt).await?;
+            if let Some(copy) = graph
+                .iter()
+                .filter(|node| node.get("@id").and_then(Value::as_str) == Some(&taken.subject))
+                .filter(|node| stamped_since(node, since))
+                .find_map(inquiry)
+            {
+                all.push(copy);
+            }
+        }
+        Ok(all)
+    }
 }
 
 /// Every entry of the channel `layer`, as JSON-LD nodes, paged.

@@ -893,16 +893,17 @@ fn page_links(path: Option<&str>, seqs: &[u64], start: usize, end: usize) -> Str
     format!("<nav aria-label=\"Pages\">\n<ul>\n{links}</ul>\n</nav>\n")
 }
 
-/// Whether a Not spam moved `id` back to `inquiry_layer` after `since` (when the example that
+/// Whether a Not spam moved `id` back to the inquiries (`made`) after `since` (when the example that
 /// counts was saved): its copy there is pending, or was taken since (marked handled). A copy
 /// older than the example is an earlier move of the same message, not the undo of this example.
 async fn moved_back(
     inv: &Invocation<'_>,
-    inquiry_layer: &str,
+    made: &layer::Made,
     id: &str,
     since: &str,
 ) -> Result<bool> {
-    Ok(layer::made_since(inv, inquiry_layer, id, "move", since)
+    Ok(made
+        .since(inv, id, "move", since)
         .await?
         .iter()
         .any(|i| i.reason.as_deref() == Some("not-spam")))
@@ -1001,6 +1002,13 @@ impl Endpoint for ConfirmedView {
         body.push_str(&links);
         if !shown.is_empty() {
             let kept = |id: &str| spam.iter().rev().find(|i| i.id == id);
+            // The inquiry layer is read only for a row whose message is not in spam, and once.
+            let elsewhere = |id: &str| !spam.iter().chain(&unconfirmed).any(|i| i.id == id);
+            let made = if shown.iter().any(|e| elsewhere(&e.inquiry)) {
+                Some(layer::Made::read(inv, &layers.inquiry).await?)
+            } else {
+                None
+            };
             body.push_str("<ol>\n");
             for example in shown {
                 let when = text::when(&example.created);
@@ -1039,18 +1047,16 @@ impl Endpoint for ConfirmedView {
                         ];
                         let args: Vec<(&str, &str)> =
                             fields.iter().map(|(n, v)| (*n, v.as_str())).collect();
-                        // Waiting in spam again (flagged since): its actions are on the spam
-                        // page. The inquiry layer is read only for a row with neither.
+                        // Waiting in spam again (flagged since): its actions are on the spam page.
+                        let back = match &made {
+                            Some(made) => {
+                                moved_back(inv, made, &example.inquiry, &example.created).await?
+                            }
+                            None => false,
+                        };
                         let template = if unconfirmed.iter().any(|i| i.id == example.inquiry) {
                             CONFIRMED_ROW_WAITING
-                        } else if moved_back(
-                            inv,
-                            &layers.inquiry,
-                            &example.inquiry,
-                            &example.created,
-                        )
-                        .await?
-                        {
+                        } else if back {
                             CONFIRMED_ROW_MOVED
                         } else {
                             CONFIRMED_ROW_EXAMPLE
