@@ -767,10 +767,11 @@ fn remove_forgets_the_name_and_address_and_keeps_the_example() {
     let f = confirmed_s1("remove");
     assert_eq!(
         act(&f, &person(BRIAN), "confirmed-remove", "s1").unwrap(),
-        "Took the message of inquiry s1 out of spam, so no page shows its sender's name or \
-         reply address. The layer host still keeps a receipt of what was taken, name and \
-         address included, until the spam layer's retain setting expires it, and forever when \
-         the layer has none. Its example is still kept as confirmed spam."
+        "Took the confirmed copy of inquiry s1 out of spam. The layer host still keeps a \
+         receipt of what was taken, name and address included, until the spam layer's retain \
+         setting expires it, and forever when the layer has none. Its example is still kept as \
+         confirmed spam. No other copy of the message is pending, so no page shows its \
+         sender's name or reply address."
     );
     assert!(pending(&f, "inquiry-spam-b").is_empty());
     assert!(pending(&f, "inquiry-b").is_empty());
@@ -974,7 +975,7 @@ fn a_withdrawal_left_undone_is_finishable_after_the_inquiry_is_handled() {
     assert!(!moved.contains(">Not spam</button>"), "{moved}");
     assert_eq!(
         act(&f, &person(BRIAN), "confirmed-not-spam", "s1").unwrap(),
-        "Moved inquiry s1 from confirmed spam to your inquiries and withdrew its example."
+        "Withdrew the example of inquiry s1. The message was moved back earlier."
     );
     assert!(!live(&f));
     assert_eq!(rows(&view(&f)), 0);
@@ -1086,4 +1087,349 @@ fn visitor_text_inside_a_sentence_is_isolated() {
         "{only}"
     );
     assert!(only.contains("Site: <bdi>shop.example</bdi>."), "{only}");
+}
+
+// --- Second rework of PR 22 ---------------------------------------------------------------
+
+fn held(f: &Fixture, id: &str) {
+    arrive(
+        f,
+        "inquiry-hold-b",
+        Arrival {
+            id,
+            site: "a.example",
+            text: "Invented held message.",
+            reply_to: Some("h1@visitor.example"),
+            reason: "score",
+            received: "2026-12-20T09:00:00.000Z",
+        },
+    );
+}
+
+fn ids(f: &Fixture, layer: &str) -> Vec<String> {
+    pending(f, layer)
+        .iter()
+        .map(|n| n["inquiry"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Point 1, no stop: every copy is named by a place in a feed, without the layer it came from,
+/// so held-not-spam, flag-spam and not-spam all name a copy `…:move:1`. The third move finds
+/// its name used (the first copy, taken by the second move) and must write it again.
+#[test]
+fn a_move_never_takes_the_last_copy_when_its_name_was_used() {
+    let (f, _) = fixture_faulty("rework2-1");
+    held(&f, "h1");
+    act(&f, &person(BRIAN), "held-not-spam", "h1").unwrap();
+    act(&f, &person(BRIAN), "flag-spam", "h1").unwrap();
+    let said = act(&f, &person(BRIAN), "not-spam", "h1").unwrap();
+    assert_eq!(said, "Moved inquiry h1 from spam to your inquiries.");
+    assert_eq!(ids(&f, "inquiry-b"), ["h1"], "moved, as the answer says");
+    assert!(pending(&f, "inquiry-spam-b").is_empty());
+    assert!(pending(&f, "inquiry-hold-b").is_empty());
+}
+
+/// Point 1, with a stop: held-not-spam stopped before its take, the copy marked handled, then
+/// held-not-spam again.
+#[test]
+fn a_held_move_stopped_before_its_take_then_handled_keeps_the_message() {
+    let f = fixture("rework2-1-stop", |m| m);
+    held(&f, "h1");
+    let stopped = act(
+        &f,
+        &without("urn:cap:layer:take:inquiry-hold-b"),
+        "held-not-spam",
+        "h1",
+    );
+    assert!(matches!(stopped, Err(Error::Denied(_))), "{stopped:?}");
+    act(&f, &person(BRIAN), "respond", "h1").unwrap();
+    let said = act(&f, &person(BRIAN), "held-not-spam", "h1").unwrap();
+    assert!(
+        said.starts_with("Moved inquiry h1 from not yet judged to your inquiries"),
+        "{said}"
+    );
+    assert_eq!(
+        ids(&f, "inquiry-b"),
+        ["h1"],
+        "where the answer says: {said}"
+    );
+    assert!(pending(&f, "inquiry-hold-b").is_empty());
+}
+
+/// Point 2: a copy moved back BEFORE the example was saved is not its undo.
+#[test]
+fn an_earlier_move_back_is_not_the_undo_of_a_later_example() {
+    let f = fixture("rework2-2", |m| m);
+    spam(&f, "s1", "Invented spam, judged twice.");
+    act(&f, &person(BRIAN), "not-spam", "s1").unwrap();
+    act(&f, &person(BRIAN), "flag-spam", "s1").unwrap();
+    // The host stamps to the millisecond, and a copy in the same millisecond as the example
+    // counts as after it; this test is about one plainly before.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    act(&f, &person(BRIAN), "confirm-spam", "s1").unwrap();
+    act(&f, &person(BRIAN), "confirmed-remove", "s1").unwrap();
+    let html = view(&f);
+    let only = row(&html, "s1");
+    assert!(
+        only.contains("<p>No reply address was kept: only the text of the example is.</p>"),
+        "{only}"
+    );
+    assert!(!only.contains("moved back"), "{only}");
+    assert!(!only.contains("<form"), "{only}");
+    // The action agrees: nothing to finish.
+    assert!(matches!(
+        act(&f, &person(BRIAN), "confirmed-not-spam", "s1"),
+        Err(Error::NotFound(_) | Error::Conflict(_))
+    ));
+    assert!(live(&f), "the example still counts");
+}
+
+/// Point 2: a message flagged back to spam after its undo is waiting on the spam page, not in
+/// the inquiries, and its row offers nothing the action refuses.
+#[test]
+fn a_message_waiting_in_spam_again_says_so() {
+    let f = confirmed_s1("rework2-2-waiting");
+    act(
+        &f,
+        &without("urn:cap:layer:say:inquiry-example-b"),
+        "confirmed-not-spam",
+        "s1",
+    )
+    .unwrap();
+    act(&f, &person(BRIAN), "flag-spam", "s1").unwrap();
+    let html = view(&f);
+    let only = row(&html, "s1");
+    assert!(
+        only.contains("Waiting on the spam page again, where its actions are."),
+        "{only}"
+    );
+    assert!(!only.contains("your inquiries"), "{only}");
+    assert!(!only.contains("<form"), "{only}");
+    assert!(matches!(
+        act(&f, &person(BRIAN), "confirmed-not-spam", "s1"),
+        Err(Error::Conflict(_))
+    ));
+}
+
+/// Point 3: after the take, a failure to read the examples is words, never an error.
+#[test]
+fn not_spam_without_read_on_examples_still_answers_the_move() {
+    let cap = without("urn:cap:layer:read:inquiry-example-b");
+    let f = fixture("rework2-3", |m| m);
+    spam(&f, "s1", "Invented, not spam.");
+    let said = act(&f, &cap, "not-spam", "s1").unwrap();
+    assert_eq!(
+        said,
+        "Moved inquiry s1 from spam to your inquiries. The move stands, but its example could \
+         not be checked: the examples layer could not be read. If inquiry s1 is listed on the \
+         confirmed spam page, Withdraw the example in its row stops it counting."
+    );
+    assert_eq!(ids(&f, "inquiry-b"), ["s1"]);
+
+    let f = fixture("rework2-3-held", |m| m);
+    held(&f, "h1");
+    let said = act(&f, &cap, "held-not-spam", "h1").unwrap();
+    assert!(
+        said.starts_with(
+            "Moved inquiry h1 from not yet judged to your inquiries. The move stands, but its \
+             example could not be checked"
+        ),
+        "{said}"
+    );
+    assert_eq!(ids(&f, "inquiry-b"), ["h1"]);
+}
+
+/// Point 4: Remove on the confirmed view stopped by its SECOND take failing: the leftover is
+/// gone and the confirmed copy stands. Swapped takes would leave only the leftover.
+#[test]
+fn a_confirmed_remove_stopped_at_its_second_take_keeps_the_confirmed_copy() {
+    let (f, budget) = fixture_faulty("rework2-4-remove");
+    spam(&f, "s1", "Invented spam.");
+    let _ = act(
+        &f,
+        &without("urn:cap:layer:take:inquiry-spam-b"),
+        "confirm-spam",
+        "s1",
+    );
+    assert_eq!(pending(&f, "inquiry-spam-b").len(), 2);
+    budget.store(1, std::sync::atomic::Ordering::SeqCst);
+    let stopped = act(&f, &person(BRIAN), "confirmed-remove", "s1");
+    budget.store(-1, std::sync::atomic::Ordering::SeqCst);
+    assert!(matches!(stopped, Err(Error::Unavailable(_))), "{stopped:?}");
+    assert_eq!(spam_ids(&f), [("s1".into(), "confirmed".into())]);
+    assert_eq!(rows(&view(&f)), 1);
+    act(&f, &person(BRIAN), "confirmed-remove", "s1").unwrap();
+    assert!(pending(&f, "inquiry-spam-b").is_empty());
+}
+
+/// Point 4: Not spam on the confirmed view stopped by its second take failing (after the copy
+/// back and the leftover's take).
+#[test]
+fn a_confirmed_not_spam_stopped_at_its_second_take_keeps_the_confirmed_copy() {
+    let (f, budget) = fixture_faulty("rework2-4-not-spam");
+    spam(&f, "s1", "Invented, not spam after all.");
+    let _ = act(
+        &f,
+        &without("urn:cap:layer:take:inquiry-spam-b"),
+        "confirm-spam",
+        "s1",
+    );
+    budget.store(2, std::sync::atomic::Ordering::SeqCst);
+    let stopped = act(&f, &person(BRIAN), "confirmed-not-spam", "s1");
+    budget.store(-1, std::sync::atomic::Ordering::SeqCst);
+    assert!(matches!(stopped, Err(Error::Unavailable(_))), "{stopped:?}");
+    assert_eq!(spam_ids(&f), [("s1".into(), "confirmed".into())]);
+    assert_eq!(ids(&f, "inquiry-b"), ["s1"]);
+    act(&f, &person(BRIAN), "confirmed-not-spam", "s1").unwrap();
+    assert_moved_back(&f);
+}
+
+/// Point 5: Withdraw the example has its own answer, for each way it ends.
+#[test]
+fn withdraw_the_example_says_what_it_did() {
+    let (f, budget) = fixture_faulty("rework2-5");
+    spam(&f, "s1", "Invented, not spam after all.");
+    act(&f, &person(BRIAN), "confirm-spam", "s1").unwrap();
+    act(
+        &f,
+        &without("urn:cap:layer:say:inquiry-example-b"),
+        "confirmed-not-spam",
+        "s1",
+    )
+    .unwrap();
+    // The intent is written again (a used name), and the withdrawal fails.
+    budget.store(1, std::sync::atomic::Ordering::SeqCst);
+    let said = act(&f, &person(BRIAN), "confirmed-not-spam", "s1").unwrap();
+    budget.store(-1, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        said,
+        "The example of inquiry s1 could not be withdrawn: the examples layer answered an \
+         error. It still counts as confirmed spam. The message was moved back earlier."
+    );
+    assert!(live(&f));
+    assert_eq!(
+        act(&f, &person(BRIAN), "confirmed-not-spam", "s1").unwrap(),
+        "Withdrew the example of inquiry s1. The message was moved back earlier."
+    );
+    assert!(!live(&f));
+}
+
+/// Point 6: after a held Spam stopped before its take, Remove on the confirmed view says the
+/// held copy is still pending, and claims nothing about the name and address being gone.
+#[test]
+fn remove_says_when_another_copy_is_pending() {
+    let f = fixture("rework2-6", |m| m);
+    held(&f, "h1");
+    let stopped = act(
+        &f,
+        &without("urn:cap:layer:take:inquiry-hold-b"),
+        "held-spam",
+        "h1",
+    );
+    assert!(stopped.is_err());
+    let said = act(&f, &person(BRIAN), "confirmed-remove", "h1").unwrap();
+    assert!(
+        said.ends_with(
+            "Another copy of the message, its name and reply address included, is still \
+             pending: under Not yet judged on the inquiries page. Act on it there."
+        ),
+        "{said}"
+    );
+    assert!(!said.contains("no page shows"), "{said}");
+    assert_eq!(ids(&f, "inquiry-hold-b"), ["h1"]);
+}
+
+// --- Point 8: randomized presses of what the pages offer ---------------------------------
+
+/// A small fixed-seed generator (xorshift64*), so a failure is the same on every run.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// Every `(action, inquiry)` a page's forms offer.
+fn offered(html: &str) -> Vec<(String, String)> {
+    let mut all = Vec::new();
+    let mut rest = html;
+    while let Some(at) = rest.find("action=\"/inquiry/action/name/") {
+        rest = &rest[at + "action=\"/inquiry/action/name/".len()..];
+        let action = &rest[..rest.find('"').unwrap()];
+        let value = rest.find("name=\"inquiry\" value=\"").unwrap() + 22;
+        let id = &rest[value..value + rest[value..].find('"').unwrap()];
+        all.push((action.to_string(), id.to_string()));
+    }
+    all
+}
+
+const LAYERS: [&str; 3] = ["inquiry-b", "inquiry-spam-b", "inquiry-hold-b"];
+
+#[test]
+fn random_presses_with_stops_never_lose_a_message() {
+    let started = std::time::Instant::now();
+    let mut rng = Rng(0x5296_2026_1227_0001);
+    let mut presses = 0;
+    for run in 0..12 {
+        let (f, budget) = fixture_faulty(&format!("rework2-8-{run}"));
+        let n = 1 + rng.below(3);
+        let messages: Vec<String> = (0..n).map(|i| format!("r{i}")).collect();
+        // Close together in the layers' feeds: each layer starts empty.
+        for id in &messages {
+            let layer = LAYERS[rng.below(3) as usize];
+            arrive_named(&f, layer, id, "Invented message.", Some("Invented Name"));
+        }
+        let mut removed: Vec<String> = Vec::new();
+        for step in 0..14 {
+            let mut choices = Vec::new();
+            for html in [
+                page(&f, "urn:iki:inquiry:view:name:pending", &[]),
+                page(&f, SPAM, &[("day", DAY)]),
+                view(&f),
+            ] {
+                choices.extend(
+                    offered(&html)
+                        .into_iter()
+                        .filter(|(a, _)| a != "block" && a != "unblock"),
+                );
+            }
+            if choices.is_empty() {
+                break;
+            }
+            let (action, id) = choices[rng.below(choices.len() as u64) as usize].clone();
+            let stop = rng.below(3) == 0;
+            if stop {
+                budget.store(rng.below(4) as i64, std::sync::atomic::Ordering::SeqCst);
+            }
+            let said = act(&f, &person(BRIAN), &action, &id);
+            budget.store(-1, std::sync::atomic::Ordering::SeqCst);
+            presses += 1;
+            if said.is_ok() && ["remove", "respond", "confirmed-remove"].contains(&action.as_str())
+            {
+                removed.push(id.clone());
+            }
+            for m in &messages {
+                let somewhere = LAYERS.iter().any(|l| ids(&f, l).contains(m));
+                assert!(
+                    somewhere || removed.contains(m),
+                    "run {run} step {step}: {action} on {id} (stop: {stop}) lost {m}; it \
+                     answered {said:?}"
+                );
+            }
+        }
+    }
+    assert!(presses > 50, "only {presses} presses");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "took {:?}",
+        started.elapsed()
+    );
 }

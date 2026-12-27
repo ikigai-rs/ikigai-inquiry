@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures::executor::block_on;
@@ -166,6 +166,64 @@ pub fn fixture_paging(
     (f, limits)
 }
 
+/// The layer host's space, failing every write once `budget` writes have gone through: a stop
+/// part way through an action, at the step a real host or network would fail it. A negative
+/// budget never stops. A write is an OUT or a TAKE on a tuplespace, or a SAY on a channel.
+struct Faulty {
+    inner: Arc<dyn Space>,
+    budget: Arc<AtomicI64>,
+}
+
+impl Space for Faulty {
+    fn resolve(&self, request: &Request, scope: &Scope) -> Resolution {
+        let target = request.target.as_str();
+        let write = match request.verb {
+            Verb::Sink => target.ends_with(":tuples") || target.ends_with(":say"),
+            Verb::Delete => target.ends_with(":tuples"),
+            _ => false,
+        };
+        let resolved = self.inner.resolve(request, scope);
+        if !write {
+            return resolved;
+        }
+        let left = self.budget.load(Ordering::SeqCst);
+        if left < 0 {
+            return resolved;
+        }
+        if left > 0 {
+            self.budget.fetch_sub(1, Ordering::SeqCst);
+            return resolved;
+        }
+        resolved.map_endpoint(|_| {
+            Arc::new(FnEndpoint::new("stopped", |_| {
+                Err(Error::Unavailable(
+                    "the test stopped this write".to_string(),
+                ))
+            }))
+        })
+    }
+
+    fn entries(&self) -> Option<Vec<SpaceEntry>> {
+        self.inner.entries()
+    }
+}
+
+/// The host and the client, with a write budget: a negative one never stops; `n` lets `n`
+/// more writes through and fails every one after.
+pub fn fixture_faulty(name: &str) -> (Fixture, Arc<AtomicI64>) {
+    let budget = Arc::new(AtomicI64::new(-1));
+    let f = build_full(
+        name,
+        |m| m,
+        Vec::new(),
+        Arc::new(SystemClock),
+        None,
+        vocab::EXAMPLE_SHAPES,
+        Some(budget.clone()),
+    );
+    (f, budget)
+}
+
 /// The host and the client, with `more` spaces beside them, under `clock`.
 pub fn fixture_with(
     name: &str,
@@ -219,6 +277,18 @@ fn build_with(
     clock: Arc<dyn Clock>,
     counting: Option<Recorder>,
     example_shapes: &str,
+) -> Fixture {
+    build_full(name, mount, more, clock, counting, example_shapes, None)
+}
+
+fn build_full(
+    name: &str,
+    mount: impl FnOnce(Mount) -> Mount,
+    more: Vec<Arc<dyn Space>>,
+    clock: Arc<dyn Clock>,
+    counting: Option<Recorder>,
+    example_shapes: &str,
+    faults: Option<Arc<AtomicI64>>,
 ) -> Fixture {
     let dir = std::env::temp_dir().join(format!("ikigai-inquiry-{name}-{}", std::process::id()));
     let (config, state) = (dir.join("config"), dir.join("state"));
@@ -322,6 +392,13 @@ fn build_with(
             target,
             reads,
             limits,
+        }),
+        None => layers,
+    };
+    let layers: Arc<dyn Space> = match faults {
+        Some(budget) => Arc::new(Faulty {
+            inner: layers,
+            budget,
         }),
         None => layers,
     };

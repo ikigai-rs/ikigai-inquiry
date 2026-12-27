@@ -248,6 +248,11 @@ pub fn space(mount: Mount) -> EndpointSpace {
                 "inquiry-confirmed-row-moved",
             ),
             (
+                view::CONFIRMED_ROW_WAITING,
+                view::CONFIRMED_ROW_WAITING_TEMPLATE,
+                "inquiry-confirmed-row-waiting",
+            ),
+            (
                 view::CONFIRMED_ROW_UNCOUNTED,
                 view::CONFIRMED_ROW_UNCOUNTED_TEMPLATE,
                 "inquiry-confirmed-row-uncounted",

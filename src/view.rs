@@ -43,6 +43,10 @@ pub(crate) const CONFIRMED_ROW_MOVED: &str =
     "urn:iki:inquiry:template:name:confirmed-row-moved-rendered";
 pub(crate) const CONFIRMED_ROW_MOVED_TEMPLATE: &str =
     "urn:iki:inquiry:template:name:confirmed-row-moved";
+pub(crate) const CONFIRMED_ROW_WAITING: &str =
+    "urn:iki:inquiry:template:name:confirmed-row-waiting-rendered";
+pub(crate) const CONFIRMED_ROW_WAITING_TEMPLATE: &str =
+    "urn:iki:inquiry:template:name:confirmed-row-waiting";
 pub(crate) const CONFIRMED_ROW_UNCOUNTED: &str =
     "urn:iki:inquiry:template:name:confirmed-row-uncounted-rendered";
 pub(crate) const CONFIRMED_ROW_UNCOUNTED_TEMPLATE: &str =
@@ -183,6 +187,12 @@ pub(crate) fn templates(mount: &Mount) -> Vec<(&'static str, &'static str, Strin
             "confirmed",
         )],
     );
+    // A message flagged back to spam since: it waits on the spam page, where its actions are.
+    let confirmed_waiting = confirmed_row(
+        "Waiting on the spam page again, where its actions are. Its example still counts as \
+         confirmed spam; Not spam there withdraws it.",
+        &[],
+    );
     // Point 7 of the rework: a confirmed copy kept in spam whose example does not count (it was
     // withdrawn, or never saved). It has no confirmed time of its own, so it says when it came.
     let confirmed_uncounted = format!(
@@ -251,6 +261,11 @@ pub(crate) fn templates(mount: &Mount) -> Vec<(&'static str, &'static str, Strin
             CONFIRMED_ROW_MOVED_TEMPLATE,
             "inquiry-ui-confirmed-row-moved",
             confirmed_moved,
+        ),
+        (
+            CONFIRMED_ROW_WAITING_TEMPLATE,
+            "inquiry-ui-confirmed-row-waiting",
+            confirmed_waiting,
         ),
         (
             CONFIRMED_ROW_UNCOUNTED_TEMPLATE,
@@ -878,16 +893,19 @@ fn page_links(path: Option<&str>, seqs: &[u64], start: usize, end: usize) -> Str
     format!("<nav aria-label=\"Pages\">\n<ul>\n{links}</ul>\n</nav>\n")
 }
 
-/// Whether a Not spam moved `id` back to `inquiry_layer`: its copy there is pending, or was
-/// taken since (marked handled). How a row tells a message moved back from one removed.
-fn moved_back(moved: &[Inquiry], handled: &[layer::Taken], inquiry_layer: &str, id: &str) -> bool {
-    moved.iter().any(|i| {
-        i.id == id
-            && i.reason.as_deref() == Some("not-spam")
-            && layer::copied_from(&i.subject, inquiry_layer, id, "move").is_some()
-    }) || handled
+/// Whether a Not spam moved `id` back to `inquiry_layer` after `since` (when the example that
+/// counts was saved): its copy there is pending, or was taken since (marked handled). A copy
+/// older than the example is an earlier move of the same message, not the undo of this example.
+async fn moved_back(
+    inv: &Invocation<'_>,
+    inquiry_layer: &str,
+    id: &str,
+    since: &str,
+) -> Result<bool> {
+    Ok(layer::made_since(inv, inquiry_layer, id, "move", since)
+        .await?
         .iter()
-        .any(|t| layer::copied_from(&t.subject, inquiry_layer, id, "move").is_some())
+        .any(|i| i.reason.as_deref() == Some("not-spam")))
 }
 
 fn or_none(given: Option<&str>) -> String {
@@ -917,11 +935,10 @@ impl Endpoint for ConfirmedView {
             self.0.spam_view_path.as_deref(),
             "Spam waiting, by day",
         );
-        let spam: Vec<Inquiry> = layer::pending(inv, &layers.spam)
+        let (spam, unconfirmed): (Vec<Inquiry>, Vec<Inquiry>) = layer::pending(inv, &layers.spam)
             .await?
             .into_iter()
-            .filter(is_confirmed)
-            .collect();
+            .partition(is_confirmed);
         // A confirmed copy kept in spam with no example counting (withdrawn, or never saved):
         // listed on every page with its actions, newest first, one row per inquiry.
         let mut uncounted: Vec<&Inquiry> = Vec::new();
@@ -984,15 +1001,6 @@ impl Endpoint for ConfirmedView {
         body.push_str(&links);
         if !shown.is_empty() {
             let kept = |id: &str| spam.iter().rev().find(|i| i.id == id);
-            // The inquiry layer is read only when a row has no kept message.
-            let (moved, handled) = if shown.iter().all(|e| kept(&e.inquiry).is_some()) {
-                (Vec::new(), Vec::new())
-            } else {
-                (
-                    layer::pending(inv, &layers.inquiry).await?,
-                    layer::receipts(inv, &layers.inquiry).await?,
-                )
-            };
             body.push_str("<ol>\n");
             for example in shown {
                 let when = text::when(&example.created);
@@ -1031,12 +1039,22 @@ impl Endpoint for ConfirmedView {
                         ];
                         let args: Vec<(&str, &str)> =
                             fields.iter().map(|(n, v)| (*n, v.as_str())).collect();
-                        let template =
-                            if moved_back(&moved, &handled, &layers.inquiry, &example.inquiry) {
-                                CONFIRMED_ROW_MOVED
-                            } else {
-                                CONFIRMED_ROW_EXAMPLE
-                            };
+                        // Waiting in spam again (flagged since): its actions are on the spam
+                        // page. The inquiry layer is read only for a row with neither.
+                        let template = if unconfirmed.iter().any(|i| i.id == example.inquiry) {
+                            CONFIRMED_ROW_WAITING
+                        } else if moved_back(
+                            inv,
+                            &layers.inquiry,
+                            &example.inquiry,
+                            &example.created,
+                        )
+                        .await?
+                        {
+                            CONFIRMED_ROW_MOVED
+                        } else {
+                            CONFIRMED_ROW_EXAMPLE
+                        };
                         fill(inv, template, &args).await?
                     }
                 };

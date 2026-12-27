@@ -128,7 +128,7 @@ local embedder (`Mount::embedder`).
 | `urn:iki:inquiry:action:name:held-not-spam` | Sink | out to inquiry, take from holding, intent `train-ham` |
 | `urn:iki:inquiry:action:name:held-spam` | Sink | an example in the examples channel, out to spam marked `confirmed`, take from holding, intent `train-spam` |
 | `urn:iki:inquiry:action:name:confirmed-not-spam` | Sink | on confirmed spam: out to inquiry, take from spam, intent `train-ham`, then an `inq:ExampleWithdrawal` in the examples channel |
-| `urn:iki:inquiry:action:name:confirmed-remove` | Sink | on confirmed spam: take the message from spam, so the name and reply address are gone; the example stays |
+| `urn:iki:inquiry:action:name:confirmed-remove` | Sink | on confirmed spam: take the confirmed copy from spam; the example stays. The answer says whether another copy of the message, name and reply address included, is still pending, and where. The layer host keeps a receipt of the taken copy until the spam layer's `retain` expires it |
 
 Spam marked `confirmed` is not waiting: the spam view, its list of days and its counts leave it
 out, and the confirmed view lists it. `confirm-spam`, `not-spam` and `remove` on it are a

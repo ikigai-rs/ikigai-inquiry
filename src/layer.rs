@@ -442,6 +442,48 @@ pub async fn taken_copies(
     Ok(all)
 }
 
+/// Whether the host stamped `node` at or after `since` (both `xsd:dateTime` as the host writes
+/// them, so they compare as text). A copy stamped in the same millisecond as `since` counts as
+/// after it: the host's stamps are no finer.
+pub fn stamped_since(node: &Value, since: &str) -> bool {
+    value(node, "created").is_some_and(|created| created.as_str() >= since)
+}
+
+/// The copies of inquiry `id` that `kind` (`move` or `confirmed`) made in `layer` and the host
+/// stamped at or after `since`: pending ones first, in feed order, then those taken since, in
+/// take order, as their receipts keep them. A receipt is read only for a subject that names
+/// such a copy.
+pub async fn made_since(
+    inv: &Invocation<'_>,
+    layer: &str,
+    id: &str,
+    kind: &str,
+    since: &str,
+) -> Result<Vec<Inquiry>> {
+    let mut all: Vec<Inquiry> = pending_nodes(inv, layer)
+        .await?
+        .iter()
+        .filter(|node| stamped_since(node, since))
+        .filter_map(inquiry)
+        .filter(|i| copied_from(&i.subject, layer, id, kind).is_some())
+        .collect();
+    for taken in receipts(inv, layer).await? {
+        if copied_from(&taken.subject, layer, id, kind).is_none() {
+            continue;
+        }
+        let graph = receipt(inv, &taken.receipt).await?;
+        if let Some(copy) = graph
+            .iter()
+            .filter(|node| node.get("@id").and_then(Value::as_str) == Some(&taken.subject))
+            .filter(|node| stamped_since(node, since))
+            .find_map(inquiry)
+        {
+            all.push(copy);
+        }
+    }
+    Ok(all)
+}
+
 /// Every entry of the channel `layer`, as JSON-LD nodes, paged.
 pub async fn entries(inv: &Invocation<'_>, layer: &str) -> Result<Vec<Value>> {
     let target = iri(&format!("urn:layer:{layer}:entries"))?;

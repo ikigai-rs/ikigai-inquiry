@@ -38,8 +38,9 @@ of the spam layer the view already makes, so a grant that showed the spam view s
   is the "a person confirmed it as spam" row of the reason table.
 - Two actions for the confirmed view: `confirmed-not-spam` (`Action::ConfirmedNotSpam`) moves
   the message back to the inquiries with its reply address, trains it as not spam, and then
-  withdraws its example; `confirmed-remove` (`Action::ConfirmedRemove`) takes the message out of
-  spam, so the name and reply address are gone, and keeps the example. `not-spam`, `remove` and
+  withdraws its example; `confirmed-remove` (`Action::ConfirmedRemove`) takes the confirmed copy
+  out of spam and keeps the example; its answer says whether another copy of the message is still
+  pending, and where, and that the layer host keeps a receipt of what was taken. `not-spam`, `remove` and
   `confirm-spam` on confirmed spam are refused as already handled, naming who confirmed it.
 - A withdrawal is a new `inq:ExampleWithdrawal` entry in the examples channel (shape
   `urn:iki:inquiry:shape:name:example-withdrawal`, the inquiry's id and the host's stamps, in
@@ -57,6 +58,19 @@ of the spam layer the view already makes, so a grant that showed the spam view s
   example that still counts. A moved message whose example still counts keeps its row, handled
   or not, with "Withdraw the example"; a confirmed copy with no example counting is listed with
   its actions. Names, addresses and sites inside a sentence are wrapped in `<bdi>`.
+- Every move of a message (`flag-spam`, `not-spam`, `held-not-spam`, `held-spam`) reads its new
+  copy back as pending before its take, as the confirmed page's moves already did: a copy is
+  named by a place in the feed of the layer it came from, so held-not-spam, flag-spam and
+  not-spam could all name a copy `…:move:1`, and the third took the last copy.
+- "Moved back" on the confirmed page and in Withdraw the example counts only a copy the host
+  stamped at or after the example that counts; an earlier move of the same message is not its
+  undo. A message flagged back to spam since says "Waiting on the spam page again, where its
+  actions are." and offers no button (template `confirmed-row-waiting`).
+- After its take no step turns an answer into an error: a used intent name is the intent
+  already written, and examples that cannot be read are words ("The move stands, but its
+  example could not be checked").
+- Withdraw the example answers in its own words: "Withdrew the example of inquiry s1. The
+  message was moved back earlier.", or why it could not.
 
 Upgrade, for this part:
 
