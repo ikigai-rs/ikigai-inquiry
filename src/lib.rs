@@ -212,6 +212,16 @@ pub fn space(mount: Mount) -> EndpointSpace {
                     .named("inquiry-spam-row-confirmed"),
             )
             .bind(
+                Exact::new(view::SPAM_DAY),
+                ikigai_fn::compose_over(named(view::SPAM_DAY_TEMPLATE)).named("inquiry-spam-day"),
+            )
+            .bind(
+                Exact::new(view::SPAM_DAY_CURRENT),
+                ikigai_fn::compose_over(named(view::SPAM_DAY_CURRENT_TEMPLATE))
+                    .named("inquiry-spam-day-current"),
+            )
+            .bind(Exact::new(view::SPAM_DAYS), view::SpamDays(mount.clone()))
+            .bind(
                 template("urn:iki:inquiry:data:spam:date:{day}:part:{part}"),
                 view::SpamData(mount.clone()),
             );

@@ -6,12 +6,13 @@
 #![allow(dead_code)]
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use futures::executor::block_on;
 use ikigai_core::{
     ArgRef, Capability, Clock, EndpointSpace, Error, Exact, Fallback, FnEndpoint, Iri, Kernel,
-    ReprType, Representation, Request, Space, SystemClock, Verb,
+    ReprType, Representation, Request, Resolution, Scope, Space, SpaceEntry, SystemClock, Verb,
 };
 use ikigai_inquiry::{vocab, Layers, Mount};
 use serde_json::{json, Value};
@@ -90,12 +91,60 @@ pub fn fixture(name: &str, mount: impl FnOnce(Mount) -> Mount) -> Fixture {
     fixture_with(name, mount, Vec::new(), Arc::new(SystemClock))
 }
 
+/// The layer host's space, counting every Source of one layer's tuples on its way through.
+struct Counting {
+    inner: Arc<dyn Space>,
+    target: String,
+    reads: Arc<AtomicUsize>,
+}
+
+impl Space for Counting {
+    fn resolve(&self, request: &Request, scope: &Scope) -> Resolution {
+        if request.verb == Verb::Source && request.target.as_str() == self.target {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+        }
+        self.inner.resolve(request, scope)
+    }
+
+    fn entries(&self) -> Option<Vec<SpaceEntry>> {
+        self.inner.entries()
+    }
+}
+
+/// The host and the client, with a count of the reads of `layer`'s tuples (each page of a
+/// read is one).
+pub fn fixture_counting(
+    name: &str,
+    mount: impl FnOnce(Mount) -> Mount,
+    layer: &str,
+) -> (Fixture, Arc<AtomicUsize>) {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let f = build(
+        name,
+        mount,
+        Vec::new(),
+        Arc::new(SystemClock),
+        Some((format!("urn:layer:{layer}:tuples"), reads.clone())),
+    );
+    (f, reads)
+}
+
 /// The host and the client, with `more` spaces beside them, under `clock`.
 pub fn fixture_with(
     name: &str,
     mount: impl FnOnce(Mount) -> Mount,
     more: Vec<Arc<dyn Space>>,
     clock: Arc<dyn Clock>,
+) -> Fixture {
+    build(name, mount, more, clock, None)
+}
+
+fn build(
+    name: &str,
+    mount: impl FnOnce(Mount) -> Mount,
+    more: Vec<Arc<dyn Space>>,
+    clock: Arc<dyn Clock>,
+    counting: Option<(String, Arc<AtomicUsize>)>,
 ) -> Fixture {
     let dir = std::env::temp_dir().join(format!("ikigai-inquiry-{name}-{}", std::process::id()));
     let (config, state) = (dir.join("config"), dir.join("state"));
@@ -191,11 +240,16 @@ pub fn fixture_with(
         }),
     );
     let client = ikigai_inquiry::space(mount(Mount::new(Layers::for_owner("b").unwrap())));
-    let mut spaces: Vec<Arc<dyn Space>> = vec![
-        Arc::new(client),
-        Arc::new(embedder),
-        Arc::new(ikigai_layers::space(&host)),
-    ];
+    let layers: Arc<dyn Space> = Arc::new(ikigai_layers::space(&host));
+    let layers = match counting {
+        Some((target, reads)) => Arc::new(Counting {
+            inner: layers,
+            target,
+            reads,
+        }),
+        None => layers,
+    };
+    let mut spaces: Vec<Arc<dyn Space>> = vec![Arc::new(client), Arc::new(embedder), layers];
     spaces.extend(more);
     let kernel = Kernel::new(Arc::new(Fallback::new(spaces))).with_clock(clock);
     Fixture {

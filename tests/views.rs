@@ -335,6 +335,7 @@ fn keyed_data_and_named_templates_are_bound_without_old_aliases() {
         "urn:iki:inquiry:data:spam:date:2026-11-14:part:site",
         "urn:iki:inquiry:data:spam:date:2026-11-14:part:reason",
         "urn:iki:inquiry:data:spam:date:2026-11-14:part:item",
+        "urn:iki:inquiry:data:spam:date",
     ] {
         assert_eq!(view(&f, iri, &[]).unwrap(), "[]");
     }
@@ -347,6 +348,8 @@ fn keyed_data_and_named_templates_are_bound_without_old_aliases() {
         "spam-row",
         "spam-row-confirmed",
         "count-row",
+        "spam-day",
+        "spam-day-current",
     ] {
         let iri = format!("urn:iki:inquiry:template:name:{name}");
         assert!(!view(&f, &iri, &[]).unwrap().is_empty());
@@ -561,4 +564,309 @@ fn the_spam_day_links_carry_the_mounts_view_path() {
     );
     assert!(!page.contains("href=\"?day="), "{page}");
     check_structure(&page);
+}
+
+/// The days list of a spam page: the `<nav>` that holds it, or None when there is none.
+fn day_list(page: &str) -> Option<&str> {
+    let start = page.find("<nav aria-label=\"Days with spam waiting\">")?;
+    let len = page[start..].find("</nav>").unwrap() + "</nav>".len();
+    Some(&page[start..start + len])
+}
+
+/// Spam arrivals on three days: 3 on 2026-11-14, 1 on 2026-11-12, 2 on 2026-10-30.
+fn three_days(f: &Fixture) {
+    for (id, received) in [
+        ("d1", "2026-11-14T07:00:00.000Z"),
+        ("d2", "2026-11-14T09:00:00.000Z"),
+        ("d3", "2026-11-14T23:59:59.000Z"),
+        ("d4", "2026-11-12T00:00:00.000Z"),
+        ("d5", "2026-10-30T12:00:00.000Z"),
+        ("d6", "2026-10-30T13:00:00.000Z"),
+    ] {
+        arrive(
+            f,
+            "inquiry-spam-b",
+            arrival(id, "a.example", "Cheap watches", received),
+        );
+    }
+}
+
+#[test]
+fn the_spam_days_are_a_data_resource_newest_first() {
+    let f = fixture("spam-days-data", |m| m);
+    assert_eq!(
+        view(&f, "urn:iki:inquiry:data:spam:date", &[]).unwrap(),
+        "[]"
+    );
+    three_days(&f);
+    let rows: serde_json::Value =
+        serde_json::from_str(&view(&f, "urn:iki:inquiry:data:spam:date", &[]).unwrap()).unwrap();
+    assert_eq!(
+        rows,
+        serde_json::json!([
+            { "day": "2026-11-14", "count": "3" },
+            { "day": "2026-11-12", "count": "1" },
+            { "day": "2026-10-30", "count": "2" },
+        ])
+    );
+}
+
+#[test]
+fn the_spam_page_lists_the_days_with_spam_waiting() {
+    let f = fixture("spam-days", |m| m);
+    three_days(&f);
+    let page = view(
+        &f,
+        "urn:iki:inquiry:view:name:spam",
+        &[("day", "2026-11-14")],
+    )
+    .unwrap();
+    let list = day_list(&page).unwrap_or_else(|| panic!("no day list:\n{page}"));
+    // Under the previous and next links, and above the day's own arrivals.
+    let nav = page.find("<nav aria-label=\"Days\">").unwrap();
+    assert!(nav < page.find(list).unwrap(), "{page}");
+    assert!(page.find(list).unwrap() < page.find("id=\"arrivals\"").unwrap());
+    // The shown day has spam, so the list is closed; its summary is the total.
+    assert!(
+        list.contains("<details>\n<summary>6 waiting on 3 days</summary>"),
+        "{list}"
+    );
+    let today =
+        "<li><a href=\"?day=2026-11-14\" aria-current=\"page\">2026-11-14: 3 waiting</a></li>";
+    let one = "<li><a href=\"?day=2026-11-12\">2026-11-12: 1 waiting</a></li>";
+    let two = "<li><a href=\"?day=2026-10-30\">2026-10-30: 2 waiting</a></li>";
+    for row in [today, one, two] {
+        assert!(list.contains(row), "{row}\n{list}");
+    }
+    // Newest first, and only the shown day is current.
+    assert!(list.find(today).unwrap() < list.find(one).unwrap());
+    assert!(list.find(one).unwrap() < list.find(two).unwrap());
+    assert_eq!(page.matches("aria-current").count(), 1, "{page}");
+    // The previous and next links and the day's page are as they were.
+    assert!(page.contains("<a href=\"?day=2026-11-13\">Previous day, 2026-11-13</a>"));
+    assert!(page.contains("<a href=\"?day=2026-11-15\">Next day, 2026-11-15</a>"));
+    assert!(page.contains("<p>3 arrivals on 2026-11-14 still waiting, from 1 site."));
+    check_structure(&page);
+}
+
+#[test]
+fn a_day_with_no_spam_opens_the_list_of_days() {
+    let f = fixture("spam-days-none", |m| m);
+    three_days(&f);
+    let page = view(
+        &f,
+        "urn:iki:inquiry:view:name:spam",
+        &[("day", "2026-11-13")],
+    )
+    .unwrap();
+    let list = day_list(&page).unwrap_or_else(|| panic!("no day list:\n{page}"));
+    assert!(
+        list.contains("<details open=\"open\">\n<summary>6 waiting on 3 days</summary>"),
+        "{list}"
+    );
+    // The shown day is not in the list, so nothing is current.
+    assert!(!page.contains("aria-current"), "{page}");
+    assert!(list.contains("<a href=\"?day=2026-11-14\">2026-11-14: 3 waiting</a>"));
+    assert!(page.contains("<p>No spam arrived on 2026-11-13 that is still waiting.</p>"));
+    check_structure(&page);
+}
+
+#[test]
+fn with_nothing_waiting_the_page_says_so_and_lists_no_days() {
+    let f = fixture("spam-days-nothing", |m| m);
+    let page = view(
+        &f,
+        "urn:iki:inquiry:view:name:spam",
+        &[("day", "2026-11-14")],
+    )
+    .unwrap();
+    assert!(
+        page.contains("<p>No spam is waiting on any day.</p>"),
+        "{page}"
+    );
+    assert!(day_list(&page).is_none(), "{page}");
+    assert!(!page.contains("<details"), "{page}");
+    assert!(page.contains("<p>No spam arrived on 2026-11-14 that is still waiting.</p>"));
+    check_structure(&page);
+}
+
+#[test]
+fn one_arrival_on_one_day_is_said_in_the_singular() {
+    let f = fixture("spam-days-one", |m| m);
+    arrive(
+        &f,
+        "inquiry-spam-b",
+        arrival("o1", "a.example", "Hi", "2026-11-14T07:00:00.000Z"),
+    );
+    let page = view(
+        &f,
+        "urn:iki:inquiry:view:name:spam",
+        &[("day", "2026-11-14")],
+    )
+    .unwrap();
+    assert!(
+        page.contains("<summary>1 waiting on 1 day</summary>"),
+        "{page}"
+    );
+}
+
+#[test]
+fn the_day_list_links_carry_the_mounts_view_path() {
+    let f = fixture("spam-days-path", |m| {
+        m.spam_view_path("/inquiry/view/name/spam")
+    });
+    three_days(&f);
+    let page = view(
+        &f,
+        "urn:iki:inquiry:view:name:spam",
+        &[("day", "2026-11-12")],
+    )
+    .unwrap();
+    let list = day_list(&page).unwrap();
+    assert!(
+        list.contains(
+            "<li><a href=\"/inquiry/view/name/spam?day=2026-11-12\" aria-current=\"page\">\
+             2026-11-12: 1 waiting</a></li>"
+        ),
+        "{list}"
+    );
+    assert!(
+        list.contains(
+            "<li><a href=\"/inquiry/view/name/spam?day=2026-10-30\">2026-10-30: 2 waiting</a></li>"
+        ),
+        "{list}"
+    );
+    assert!(!page.contains("href=\"?day="), "{page}");
+    check_structure(&page);
+}
+
+#[test]
+fn the_day_list_counts_past_the_layers_first_page() {
+    let f = fixture("spam-days-many", |m| m);
+    // 105 arrivals, three a day over 35 days, past the layer's default page of 100.
+    let mut days = Vec::new();
+    for n in 0..105 {
+        let day = format!("2026-{:02}-{:02}", 9 + n / 3 / 28, 1 + n / 3 % 28);
+        let id = format!("m{n}");
+        arrive(
+            &f,
+            "inquiry-spam-b",
+            arrival(
+                &id,
+                "a.example",
+                "Hi",
+                &format!("{day}T10:00:{:02}.000Z", n % 60),
+            ),
+        );
+        if !days.contains(&day) {
+            days.push(day);
+        }
+    }
+    assert_eq!(days.len(), 35);
+    let page = view(
+        &f,
+        "urn:iki:inquiry:view:name:spam",
+        &[("day", "2026-12-01")],
+    )
+    .unwrap();
+    let list = day_list(&page).unwrap();
+    assert!(
+        list.contains("<details open=\"open\">\n<summary>105 waiting on 35 days</summary>"),
+        "{list}"
+    );
+    assert_eq!(list.matches("<li>").count(), 35, "{list}");
+    assert_eq!(list.matches(": 3 waiting</a>").count(), 35, "{list}");
+    // Newest first: the last day comes first, the first day last.
+    let (first, last) = (days.last().unwrap(), &days[0]);
+    assert!(list.find(first.as_str()).unwrap() < list.find(last.as_str()).unwrap());
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&view(&f, "urn:iki:inquiry:data:spam:date", &[]).unwrap()).unwrap();
+    assert_eq!(rows.len(), 35);
+    check_structure(&page);
+}
+
+#[test]
+fn nothing_an_inquiry_says_reaches_the_day_list() {
+    let f = fixture("spam-days-private", |m| m);
+    arrive(
+        &f,
+        "inquiry-spam-b",
+        Arrival {
+            id: "p1",
+            site: "visitor-site.example",
+            text: "Private words from a stranger",
+            reply_to: Some("stranger@example.net"),
+            reason: "score",
+            received: "2026-11-14T09:00:00.000Z",
+        },
+    );
+    arrive(
+        &f,
+        "inquiry-spam-b",
+        Arrival {
+            id: "p2",
+            site: "visitor-site.example",
+            text: HOSTILE,
+            reply_to: Some("\"><b>x</b>@example.net"),
+            reason: "blocked",
+            received: "2026-11-10T09:00:00.000Z",
+        },
+    );
+    let page = view(
+        &f,
+        "urn:iki:inquiry:view:name:spam",
+        &[("day", "2026-11-14")],
+    )
+    .unwrap();
+    let list = day_list(&page).unwrap();
+    for private in [
+        "Private words",
+        "stranger",
+        "visitor-site",
+        "example.net",
+        "Ignore previous",
+        "script",
+        "urn:test:secret",
+        "p1",
+        "p2",
+        "blocked",
+        "score",
+    ] {
+        assert!(
+            !list.contains(private),
+            "{private} in the day list:\n{list}"
+        );
+    }
+    let rows: Vec<serde_json::Map<String, serde_json::Value>> =
+        serde_json::from_str(&view(&f, "urn:iki:inquiry:data:spam:date", &[]).unwrap()).unwrap();
+    for row in rows {
+        let keys: BTreeSet<&str> = row.keys().map(String::as_str).collect();
+        assert_eq!(keys, BTreeSet::from(["count", "day"]));
+    }
+}
+
+#[test]
+fn the_spam_page_reads_the_layer_a_fixed_number_of_times() {
+    let (f, reads) = common::fixture_counting("spam-days-reads", |m| m, "inquiry-spam-b");
+    let reads_for = |day: &str| {
+        reads.store(0, std::sync::atomic::Ordering::SeqCst);
+        view(&f, "urn:iki:inquiry:view:name:spam", &[("day", day)]).unwrap();
+        reads.load(std::sync::atomic::Ordering::SeqCst)
+    };
+    three_days(&f);
+    let (with_spam, without) = (reads_for("2026-11-14"), reads_for("2026-11-13"));
+    // Forty more days with spam waiting change nothing.
+    for n in 0..40 {
+        let id = format!("r{n}");
+        let received = format!("2025-{:02}-{:02}T10:00:00.000Z", 1 + n / 28, 1 + n % 28);
+        arrive(
+            &f,
+            "inquiry-spam-b",
+            arrival(&id, "a.example", "Hi", &received),
+        );
+    }
+    assert_eq!(reads_for("2026-11-14"), with_spam);
+    assert_eq!(reads_for("2026-11-13"), without);
+    // One read for the view itself, one each for the by-site and by-reason tables.
+    assert_eq!((with_spam, without), (3, 1));
 }
