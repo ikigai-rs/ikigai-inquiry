@@ -6,6 +6,7 @@
   "xsd": "http://www.w3.org/2001/XMLSchema#",
   "Inquiry": "inq:Inquiry",
   "SpamExample": "inq:SpamExample",
+  "ExampleWithdrawal": "inq:ExampleWithdrawal",
   "Intent": "inq:Intent",
   "inquiry": "inq:inquiry",
   "site": "inq:site",

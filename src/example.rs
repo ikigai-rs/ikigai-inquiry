@@ -4,6 +4,14 @@
 //!
 //! The layers client's `confirm-spam` writes the entries ([`crate::layer::example`]), with
 //! the embedding when its mount has an embedder. An entry without one is never compared.
+//!
+//! Nothing in a channel is edited or removed, so an example is taken back by a later
+//! `inq:ExampleWithdrawal` entry naming the same inquiry ([`crate::layer::withdrawal`]). For
+//! each inquiry the newest of its entries wins: an example said after a withdrawal counts
+//! again, and every example said before one does not. [`load`] and the confirmed view both
+//! leave out a withdrawn example.
+
+use std::collections::HashMap;
 
 use base64::Engine;
 use ikigai_core::{Invocation, Result};
@@ -147,13 +155,129 @@ pub fn nearest<'a>(
     ranked
 }
 
-/// Every example in the channel `layer`, read into memory.
+/// Every example in the channel `layer` that is not withdrawn, read into memory.
 pub async fn load(inv: &Invocation<'_>, layer: &str) -> Result<Vec<SpamExample>> {
-    Ok(layer::entries(inv, layer)
-        .await?
+    let nodes = layer::entries(inv, layer).await?;
+    let withdrawn = withdrawals(&nodes);
+    Ok(nodes
         .iter()
+        .filter(|node| !is_withdrawn(node, &withdrawn))
         .filter_map(SpamExample::from_node)
         .collect())
+}
+
+/// An entry's place in its channel's feed.
+fn seq_of(node: &Value) -> Option<u64> {
+    value(node, "seq")?.parse().ok()
+}
+
+/// For each inquiry with a withdrawal, the newest withdrawal's place in the feed.
+fn withdrawals(nodes: &[Value]) -> HashMap<String, u64> {
+    let mut newest: HashMap<String, u64> = HashMap::new();
+    for node in nodes.iter().filter(|n| layer::has_type(n, WITHDRAWAL)) {
+        if let (Some(inquiry), Some(seq)) = (value(node, "inquiry"), seq_of(node)) {
+            let at = newest.entry(inquiry).or_default();
+            *at = (*at).max(seq);
+        }
+    }
+    newest
+}
+
+/// Whether a withdrawal newer than the example `node` names its inquiry. A node that is not
+/// an example, or carries no place in the feed, is never withdrawn by this rule.
+fn is_withdrawn(node: &Value, withdrawn: &HashMap<String, u64>) -> bool {
+    let (Some(inquiry), Some(seq)) = (value(node, "inquiry"), seq_of(node)) else {
+        return false;
+    };
+    withdrawn.get(&inquiry).is_some_and(|w| *w > seq)
+}
+
+/// The class of a withdrawal entry: `inq:ExampleWithdrawal`.
+pub const WITHDRAWAL: &str = "ExampleWithdrawal";
+
+/// One confirmed example as the confirmed view reads it: what a person confirmed and when,
+/// with or without an embedding. `text` is a stranger's words: shown only escaped, and never
+/// printed by `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Confirmed {
+    /// The entry's IRI in the examples channel.
+    pub entry: String,
+    /// The inquiry it came from.
+    pub inquiry: String,
+    /// The site whose form it came from.
+    pub site: String,
+    /// What the visitor wrote.
+    pub text: String,
+    /// When the host stamped the entry: when it was confirmed (`xsd:dateTime`).
+    pub created: String,
+    /// Its place in the channel's feed.
+    pub seq: u64,
+}
+
+impl std::fmt::Debug for Confirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Confirmed")
+            .field("entry", &self.entry)
+            .field("inquiry", &self.inquiry)
+            .field("seq", &self.seq)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Confirmed {
+    /// The example a channel entry is, embedded or not, or `None` when the node is not one.
+    /// Unlike [`SpamExample::from_node`] it needs no embedding: every example a mount
+    /// without an embedder saved has none.
+    pub fn from_node(node: &Value) -> Option<Confirmed> {
+        if !layer::has_type(node, "SpamExample") {
+            return None;
+        }
+        Some(Confirmed {
+            entry: node.get("@id")?.as_str()?.to_string(),
+            inquiry: value(node, "inquiry")?,
+            site: value(node, "site")?,
+            text: value(node, "text")?,
+            created: value(node, "created").unwrap_or_default(),
+            seq: seq_of(node)?,
+        })
+    }
+}
+
+/// The confirmed examples in `nodes` (a channel's entries) that count: no withdrawal newer
+/// than the example names its inquiry, and only the newest example of each inquiry. Newest
+/// first.
+pub fn confirmed(nodes: &[Value]) -> Vec<Confirmed> {
+    let withdrawn = withdrawals(nodes);
+    let mut newest: HashMap<String, Confirmed> = HashMap::new();
+    for example in nodes
+        .iter()
+        .filter(|node| !is_withdrawn(node, &withdrawn))
+        .filter_map(Confirmed::from_node)
+    {
+        match newest.get(&example.inquiry) {
+            Some(kept) if kept.seq >= example.seq => {}
+            _ => {
+                newest.insert(example.inquiry.clone(), example);
+            }
+        }
+    }
+    let mut all: Vec<Confirmed> = newest.into_values().collect();
+    all.sort_by_key(|e| std::cmp::Reverse(e.seq));
+    all
+}
+
+/// Every confirmed example in the channel `layer` that counts ([`confirmed`]), newest first.
+/// The channel is read in pages of at most 1000 entries, never as one unbounded answer.
+pub async fn confirmed_in(inv: &Invocation<'_>, layer: &str) -> Result<Vec<Confirmed>> {
+    Ok(confirmed(&layer::entries(inv, layer).await?))
+}
+
+/// Whether inquiry `id` has an example in the channel `layer` that counts.
+pub async fn is_kept(inv: &Invocation<'_>, layer: &str, id: &str) -> Result<bool> {
+    Ok(confirmed_in(inv, layer)
+        .await?
+        .iter()
+        .any(|example| example.inquiry == id))
 }
 
 #[cfg(test)]
@@ -190,6 +314,53 @@ mod tests {
         assert_eq!(cosine(&[1.0, 0.0], &[0.0, 3.0]), Some(0.0));
         assert_eq!(cosine(&[1.0, 0.0], &[1.0, 0.0, 0.0]), None);
         assert_eq!(cosine(&[0.0, 0.0], &[1.0, 0.0]), None);
+    }
+
+    fn entry(kind: &str, inquiry: &str, seq: u64) -> Value {
+        serde_json::json!({
+            "@id": format!("urn:layer:inquiry-example-b:entry:{seq}"),
+            "@type": kind,
+            "inquiry": inquiry,
+            "site": "a.example",
+            "text": "t",
+            "created": "2026-12-27T10:00:00.000Z",
+            "seq": seq,
+        })
+    }
+
+    #[test]
+    fn the_newest_entry_of_an_inquiry_wins() {
+        let nodes = vec![
+            entry("SpamExample", "a", 1),
+            entry("SpamExample", "b", 2),
+            entry("ExampleWithdrawal", "a", 3),
+            entry("SpamExample", "c", 4),
+            entry("ExampleWithdrawal", "c", 5),
+            // Confirmed again after its withdrawal: it counts again.
+            entry("SpamExample", "c", 6),
+            // Two examples of one inquiry are one row, the newer.
+            entry("SpamExample", "b", 7),
+        ];
+        let kept: Vec<(String, u64)> = confirmed(&nodes)
+            .into_iter()
+            .map(|c| (c.inquiry, c.seq))
+            .collect();
+        assert_eq!(kept, [("b".to_string(), 7), ("c".to_string(), 6)]);
+        let withdrawn = withdrawals(&nodes);
+        assert!(is_withdrawn(&nodes[0], &withdrawn));
+        assert!(!is_withdrawn(&nodes[1], &withdrawn));
+        assert!(is_withdrawn(&nodes[3], &withdrawn));
+        assert!(!is_withdrawn(&nodes[5], &withdrawn));
+    }
+
+    #[test]
+    fn an_example_without_an_embedding_is_still_confirmed() {
+        let node = entry("SpamExample", "a", 1);
+        assert!(SpamExample::from_node(&node).is_none(), "never compared");
+        let shown = Confirmed::from_node(&node).unwrap();
+        assert_eq!(shown.inquiry, "a");
+        assert_eq!(shown.created, "2026-12-27T10:00:00.000Z");
+        assert!(!format!("{shown:?}").contains("\"t\""));
     }
 
     #[test]

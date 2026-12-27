@@ -16,6 +16,90 @@
 Upgrade: additive. No persisted shape and no grant changes: the list comes from the same read
 of the spam layer the view already makes, so a grant that showed the spam view still does.
 
+### Confirmed spam, readable, with a way to undo (ledger #5296)
+
+- A third view, `urn:iki:inquiry:view:name:confirmed` (`View::Confirmed`,
+  `ikigai_inquiry::CONFIRMED_VIEW`): what a person confirmed as spam, read from the examples
+  channel (an example without an embedding included), newest first, 50 to a page
+  (`before=` / `after=`, with "Newer confirmed spam, 1 to 50" and "Older confirmed spam, 51 to
+  100" links), each with its excerpt as the heading, its site, when it was confirmed and its
+  full message in a disclosure. No embedding, model name or digest is drawn. While the message
+  is kept, the row shows the name and reply address given and offers Not spam, Remove and Block
+  sender; an inquiry is one row however many copies or examples it has.
+- `Mount::confirmed_view_path`: where the host serves the confirmed view. With it and
+  `Mount::spam_view_path` both set, the two views link to each other.
+- **Confirm as spam keeps the message.** It saves the example and trains as before, and leaves
+  the whole message in the spam layer marked `confirmed` (`action::CONFIRMED`), named
+  `…:inquiry:id:{id}:confirmed:{seq}`, the sender's name and reply address included. Every step
+  can run again after a stop: no second example, no second intent, and the message is never
+  lost.
+- The spam view, its list of days, its counts and its data resources leave confirmed spam out:
+  it is not waiting. The `spam-row-confirmed` template and its rendered part are gone, and so
+  is the "a person confirmed it as spam" row of the reason table.
+- Two actions for the confirmed view: `confirmed-not-spam` (`Action::ConfirmedNotSpam`) moves
+  the message back to the inquiries with its reply address, trains it as not spam, and then
+  withdraws its example; `confirmed-remove` (`Action::ConfirmedRemove`) takes the confirmed copy
+  out of spam and keeps the example; its answer says whether another copy of the message is still
+  pending, and where, and that the layer host keeps a receipt of what was taken. `not-spam`, `remove` and
+  `confirm-spam` on confirmed spam are refused as already handled, naming who confirmed it.
+- A withdrawal is a new `inq:ExampleWithdrawal` entry in the examples channel (shape
+  `urn:iki:inquiry:shape:name:example-withdrawal`, the inquiry's id and the host's stamps, in
+  the vocabulary and the context). `example::load` and the confirmed view leave out a withdrawn
+  example; for each inquiry the newest entry wins, so one confirmed again counts again.
+- The airlock now trains a confirmed spam from its kept copy (every field it was scored with),
+  as it already did for Not spam and Move to spam; it falls back to the intent's text once the
+  copy is removed.
+- `Action::ALL` is now `[Action; 11]` and `View::ALL` `[View; 3]`.
+- No action takes the last pending copy of a message unless a person asked to remove it: a move
+  reads its new copy back as pending before it takes the old (the host answers a replayed write
+  the same even when its tuple was taken since), and writes the copy again under `…:r{n}` when
+  the name was used and taken. Not spam and Remove on the confirmed page take only the stopped
+  confirm's own leftover, first. Not spam on the spam page and `held-not-spam` withdraw an
+  example that still counts. A moved message whose example still counts keeps its row, handled
+  or not, with "Withdraw the example"; a confirmed copy with no example counting is listed with
+  its actions. Names, addresses and sites inside a sentence are wrapped in `<bdi>`.
+- Every move of a message (`flag-spam`, `not-spam`, `held-not-spam`, `held-spam`) reads its new
+  copy back as pending before its take, as the confirmed page's moves already did: a copy is
+  named by a place in the feed of the layer it came from, so held-not-spam, flag-spam and
+  not-spam could all name a copy `…:move:1`, and the third took the last copy.
+- "Moved back" on the confirmed page and in Withdraw the example counts only a copy the host
+  stamped at or after the example that counts; an earlier move of the same message is not its
+  undo. A message flagged back to spam since says "Waiting on the spam page again, where its
+  actions are." and offers no button (template `confirmed-row-waiting`).
+- After its take no step turns an answer into an error: a used intent name is the intent
+  already written, and examples that cannot be read are words ("The move stands, but its
+  example could not be checked").
+- Withdraw the example answers in its own words: "Withdrew the example of inquiry s1. The
+  message was moved back earlier.", or why it could not.
+
+Upgrade, for this part:
+
+- **Retention.** A confirmed spam's sender name and reply address now stay in the spam layer
+  until a person removes them (Remove, or Not spam, on the confirmed page). Nothing removes them
+  by age. Remove does not erase them: the layer host keeps a receipt of every taken tuple, name,
+  address and text included, until the layer's `retain` expires it, and forever without
+  `retain`. Set `retain` on the spam and inquiry layers to erase them. Say so to whoever the
+  deployment answers to before upgrading.
+- **A host that names its views** must add `View::Confirmed` and route the two new actions,
+  `confirmed-not-spam` and `confirmed-remove`. Otherwise confirmed messages are kept, names and
+  addresses included, with no page showing them.
+- **Deploy with it:** `layers/example.shapes.ttl` (the withdrawal shape),
+  `layers/inquiry.context.jsonld` (the `ExampleWithdrawal` term), `layers/inquiry.shapes.ttl`
+  (comments only) and the vocabulary at `/ns/inquiry` (`src/vocabulary.ttl`). Until the host has
+  the new example shapes it refuses a withdrawal, and Not spam on the confirmed page says so in
+  its answer; post it again once the shapes are deployed.
+- **Grants:** Confirm as spam needs `out` on spam and `read` on examples (new); the confirmed
+  view needs `read` on examples and spam, and `read` on inquiry when a row has no kept message;
+  `confirmed-not-spam` needs `out` on inquiry, `take` on spam, `out` on intents, and `read` and
+  `say` on examples; `confirmed-remove` needs `take` on spam. Held Spam now reads examples too.
+- **Persisted data:** the spam layer may now hold copies named `…:confirmed:{seq}`; the
+  examples channel may hold `inq:ExampleWithdrawal` entries, which an older reader of the
+  channel skips (it reads `inq:SpamExample` only) and so keeps comparing a withdrawn example.
+  Examples confirmed before the upgrade have no kept message: their rows show the text, say no
+  reply address was kept, and offer no actions.
+- A host that matched `Action` or `View` exhaustively already needed a wildcard arm (both are
+  `#[non_exhaustive]`); one that bound `spam-row-confirmed` itself must drop it.
+
 ## 0.4.0
 
 **Breaking.** `Action` gained the variants `HeldNotSpam` and `HeldSpam`, and `Action` was an

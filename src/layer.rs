@@ -400,6 +400,122 @@ pub async fn holds(inv: &Invocation<'_>, layer: &str, subject: &str) -> Result<b
     Ok(false)
 }
 
+/// Whether `subject` is pending in `layer` now. A used name says only that a tuple was written
+/// under it once: it may have been taken since.
+pub async fn is_pending(inv: &Invocation<'_>, layer: &str, subject: &str) -> Result<bool> {
+    match inv
+        .issue(request(
+            Verb::Source,
+            tuples(layer)?,
+            &[("tuple", subject), ("state", "pending")],
+        ))
+        .await
+    {
+        Ok(_) => Ok(true),
+        Err(Error::NotFound(_)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// The copies of inquiry `id` taken from `layer` that `kind` (`move` or `confirmed`) made, as
+/// their receipts keep them, oldest take first.
+pub async fn taken_copies(
+    inv: &Invocation<'_>,
+    layer: &str,
+    id: &str,
+    kind: &str,
+) -> Result<Vec<Inquiry>> {
+    let mut all = Vec::new();
+    for taken in receipts(inv, layer).await? {
+        if copied_from(&taken.subject, layer, id, kind).is_none() {
+            continue;
+        }
+        let graph = receipt(inv, &taken.receipt).await?;
+        if let Some(copy) = graph
+            .iter()
+            .filter_map(inquiry)
+            .find(|i| i.subject == taken.subject)
+        {
+            all.push(copy);
+        }
+    }
+    Ok(all)
+}
+
+/// Whether the host stamped `node` at or after `since` (both `xsd:dateTime` as the host writes
+/// them, so they compare as text). A copy stamped in the same millisecond as `since` counts as
+/// after it: the host's stamps are no finer.
+pub fn stamped_since(node: &Value, since: &str) -> bool {
+    value(node, "created").is_some_and(|created| created.as_str() >= since)
+}
+
+/// The copies of inquiry `id` that `kind` (`move` or `confirmed`) made in `layer` and the host
+/// stamped at or after `since`: pending ones first, in feed order, then those taken since, in
+/// take order, as their receipts keep them. A receipt is read only for a subject that names
+/// such a copy.
+pub async fn made_since(
+    inv: &Invocation<'_>,
+    layer: &str,
+    id: &str,
+    kind: &str,
+    since: &str,
+) -> Result<Vec<Inquiry>> {
+    let made = Made::read(inv, layer).await?;
+    made.since(inv, id, kind, since).await
+}
+
+/// What [`made_since`] looks through: one layer's pending tuples and its list of receipts, read
+/// once, so a page asks about every row without reading the layer again.
+pub struct Made {
+    layer: String,
+    pending: Vec<Value>,
+    taken: Vec<Taken>,
+}
+
+impl Made {
+    /// Read `layer`.
+    pub async fn read(inv: &Invocation<'_>, layer: &str) -> Result<Made> {
+        Ok(Made {
+            layer: layer.to_string(),
+            pending: pending_nodes(inv, layer).await?,
+            taken: receipts(inv, layer).await?,
+        })
+    }
+
+    /// [`made_since`], over what was read.
+    pub async fn since(
+        &self,
+        inv: &Invocation<'_>,
+        id: &str,
+        kind: &str,
+        since: &str,
+    ) -> Result<Vec<Inquiry>> {
+        let layer = self.layer.as_str();
+        let mut all: Vec<Inquiry> = self
+            .pending
+            .iter()
+            .filter(|node| stamped_since(node, since))
+            .filter_map(inquiry)
+            .filter(|i| copied_from(&i.subject, layer, id, kind).is_some())
+            .collect();
+        for taken in &self.taken {
+            if copied_from(&taken.subject, layer, id, kind).is_none() {
+                continue;
+            }
+            let graph = receipt(inv, &taken.receipt).await?;
+            if let Some(copy) = graph
+                .iter()
+                .filter(|node| node.get("@id").and_then(Value::as_str) == Some(&taken.subject))
+                .filter(|node| stamped_since(node, since))
+                .find_map(inquiry)
+            {
+                all.push(copy);
+            }
+        }
+        Ok(all)
+    }
+}
+
 /// Every entry of the channel `layer`, as JSON-LD nodes, paged.
 pub async fn entries(inv: &Invocation<'_>, layer: &str) -> Result<Vec<Value>> {
     let target = iri(&format!("urn:layer:{layer}:entries"))?;
@@ -559,6 +675,84 @@ pub fn copy(layer: &str, from: &Inquiry, reason: &str) -> Value {
     Value::Object(node)
 }
 
+/// The name of the confirmed copy of `from`, in the same layer: `…:inquiry:id:{id}:confirmed:{seq}`.
+/// A move's copy is named `:move:{seq}` after a tuple of ANOTHER layer, so a copy within one
+/// layer takes its own word: the name stays deterministic (a retried confirm writes the same
+/// tuple again) and can never be one a move used.
+pub fn confirmed_subject(layer: &str, from: &Inquiry) -> String {
+    format!(
+        "urn:layer:{layer}:inquiry:id:{}:confirmed:{}",
+        from.id, from.seq
+    )
+}
+
+/// The confirmed copy of `from` for the same layer: everything [`copy`] keeps (the name and
+/// reply address included), named by [`confirmed_subject`], with the reason `confirmed`.
+pub fn confirmed_copy(layer: &str, from: &Inquiry) -> Value {
+    let mut node = copy(layer, from, crate::action::CONFIRMED);
+    node["@id"] = json!(confirmed_subject(layer, from));
+    node
+}
+
+/// The place in the feed of the tuple a copy named `subject` was made from, when `subject` is
+/// a copy of inquiry `id` in `layer` made by `kind` (`move` or `confirmed`).
+/// A copy written again under [`again`]'s name answers the same.
+pub fn copied_from(subject: &str, layer: &str, id: &str, kind: &str) -> Option<u64> {
+    let rest = subject.strip_prefix(&format!("urn:layer:{layer}:inquiry:id:{id}:{kind}:"))?;
+    let (seq, again) = match rest.split_once(':') {
+        Some((seq, again)) => (seq, Some(again)),
+        None => (rest, None),
+    };
+    if let Some(again) = again {
+        again.strip_prefix('r')?.parse::<u32>().ok()?;
+    }
+    seq.parse().ok()
+}
+
+/// The `n`th name for a copy whose first name, `subject`, was used and its tuple taken since:
+/// `{subject}:r{n}`. Still fixed by the copy it came from, so a retry finds the same names in
+/// the same order.
+pub fn again(subject: &str, n: u32) -> String {
+    format!("{subject}:r{n}")
+}
+
+/// A withdrawal for the examples channel: the inquiry whose examples no longer count, and
+/// nothing of its message. The host stamps who, when and where in the feed.
+pub fn withdrawal(id: &str) -> Value {
+    json!({
+        "@id": "urn:layer:new",
+        "@type": inq(example::WITHDRAWAL),
+        inq("inquiry"): id,
+    })
+}
+
+/// Who wrote the pending tuple `subject` of `layer` (its `prov:wasAttributedTo`), if it is
+/// pending and says.
+pub async fn attributed(
+    inv: &Invocation<'_>,
+    layer: &str,
+    subject: &str,
+) -> Result<Option<String>> {
+    Ok(pending_nodes(inv, layer)
+        .await?
+        .iter()
+        .find(|n| n.get("@id").and_then(Value::as_str) == Some(subject))
+        .and_then(|n| {
+            [
+                "attributedTo",
+                "prov:wasAttributedTo",
+                "http://www.w3.org/ns/prov#wasAttributedTo",
+            ]
+            .iter()
+            .find_map(|key| n.get(*key))
+            .and_then(|v| match v {
+                Value::String(s) => Some(s.clone()),
+                Value::Object(o) => o.get("@id").and_then(Value::as_str).map(str::to_string),
+                _ => None,
+            })
+        }))
+}
+
 /// An example for the examples channel: the text a person confirmed as spam, and its
 /// embedding (base64 little-endian f32s, the model and its digest) when the mount has an
 /// embedder.
@@ -690,6 +884,69 @@ mod tests {
             "inquiry-spam-b",
             "a1"
         ));
+    }
+
+    #[test]
+    fn a_confirmed_copy_is_named_apart_from_a_move() {
+        let from = Inquiry {
+            subject: "urn:layer:inquiry-spam-b:inquiry:id:s1".into(),
+            id: "s1".into(),
+            site: "a.example".into(),
+            text: "t".into(),
+            reply_to: Some("ada@example.org".into()),
+            name: Some("Ada".into()),
+            organization: None,
+            sender: None,
+            reason: Some("score".into()),
+            class: None,
+            class_score: None,
+            received: String::new(),
+            seq: 4,
+        };
+        let copy = confirmed_copy("inquiry-spam-b", &from);
+        assert_eq!(
+            copy["@id"],
+            "urn:layer:inquiry-spam-b:inquiry:id:s1:confirmed:4"
+        );
+        assert_eq!(copy[inq("reason")], "confirmed");
+        assert_eq!(copy[inq("replyTo")], "ada@example.org");
+        assert_eq!(copy[inq("name")], "Ada");
+        assert_ne!(copy["@id"], copy_subject("inquiry-spam-b", &from));
+        assert!(names(copy["@id"].as_str().unwrap(), "inquiry-spam-b", "s1"));
+        assert_eq!(
+            copied_from(
+                copy["@id"].as_str().unwrap(),
+                "inquiry-spam-b",
+                "s1",
+                "confirmed"
+            ),
+            Some(4)
+        );
+        assert_eq!(
+            copied_from(
+                copy["@id"].as_str().unwrap(),
+                "inquiry-spam-b",
+                "s1",
+                "move"
+            ),
+            None
+        );
+        assert_eq!(
+            copied_from(
+                "urn:layer:inquiry-spam-b:inquiry:id:s12:confirmed:4",
+                "inquiry-spam-b",
+                "s1",
+                "confirmed"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_withdrawal_carries_nothing_of_the_message() {
+        let node = withdrawal("s1");
+        assert_eq!(node.as_object().unwrap().len(), 3, "{node}");
+        assert_eq!(node[inq("inquiry")], "s1");
     }
 
     #[test]

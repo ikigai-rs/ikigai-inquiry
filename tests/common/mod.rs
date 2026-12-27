@@ -5,9 +5,10 @@
 
 #![allow(dead_code)]
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use futures::executor::block_on;
 use ikigai_core::{
@@ -47,6 +48,7 @@ pub fn person_scopes() -> Vec<String> {
     }
     scopes.push("urn:cap:layer:read:inquiry-hold-b".into());
     scopes.push("urn:cap:layer:take:inquiry-hold-b".into());
+    scopes.push("urn:cap:layer:read:inquiry-example-b".into());
     scopes.push("urn:cap:layer:say:inquiry-example-b".into());
     scopes.push("urn:cap:layer:out:inquiry-intent-b".into());
     scopes.push("urn:cap:test:embed".into());
@@ -91,17 +93,26 @@ pub fn fixture(name: &str, mount: impl FnOnce(Mount) -> Mount) -> Fixture {
     fixture_with(name, mount, Vec::new(), Arc::new(SystemClock))
 }
 
+/// What a counting fixture watches: the target, its count of reads, and each read's `limit=`.
+type Recorder = (String, Arc<AtomicUsize>, Arc<Mutex<Vec<Option<String>>>>);
+
 /// The layer host's space, counting every Source of one layer's tuples on its way through.
 struct Counting {
     inner: Arc<dyn Space>,
     target: String,
     reads: Arc<AtomicUsize>,
+    limits: Arc<Mutex<Vec<Option<String>>>>,
 }
 
 impl Space for Counting {
     fn resolve(&self, request: &Request, scope: &Scope) -> Resolution {
         if request.verb == Verb::Source && request.target.as_str() == self.target {
             self.reads.fetch_add(1, Ordering::SeqCst);
+            let limit = match request.args.get("limit") {
+                Some(ArgRef::Inline(bytes)) => Some(String::from_utf8_lossy(bytes).into_owned()),
+                _ => None,
+            };
+            self.limits.lock().unwrap().push(limit);
         }
         self.inner.resolve(request, scope)
     }
@@ -124,9 +135,93 @@ pub fn fixture_counting(
         mount,
         Vec::new(),
         Arc::new(SystemClock),
-        Some((format!("urn:layer:{layer}:tuples"), reads.clone())),
+        Some((
+            format!("urn:layer:{layer}:tuples"),
+            reads.clone(),
+            Arc::default(),
+        )),
     );
     (f, reads)
+}
+
+/// The host and the client, with the `limit=` of every read of the channel `layer`'s
+/// entries, in order.
+pub fn fixture_paging(
+    name: &str,
+    mount: impl FnOnce(Mount) -> Mount,
+    layer: &str,
+) -> (Fixture, Arc<Mutex<Vec<Option<String>>>>) {
+    let limits: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    let f = build(
+        name,
+        mount,
+        Vec::new(),
+        Arc::new(SystemClock),
+        Some((
+            format!("urn:layer:{layer}:entries"),
+            Arc::new(AtomicUsize::new(0)),
+            limits.clone(),
+        )),
+    );
+    (f, limits)
+}
+
+/// The layer host's space, failing every write once `budget` writes have gone through: a stop
+/// part way through an action, at the step a real host or network would fail it. A negative
+/// budget never stops. A write is an OUT or a TAKE on a tuplespace, or a SAY on a channel.
+struct Faulty {
+    inner: Arc<dyn Space>,
+    budget: Arc<AtomicI64>,
+}
+
+impl Space for Faulty {
+    fn resolve(&self, request: &Request, scope: &Scope) -> Resolution {
+        let target = request.target.as_str();
+        let write = match request.verb {
+            Verb::Sink => target.ends_with(":tuples") || target.ends_with(":say"),
+            Verb::Delete => target.ends_with(":tuples"),
+            _ => false,
+        };
+        let resolved = self.inner.resolve(request, scope);
+        if !write {
+            return resolved;
+        }
+        let left = self.budget.load(Ordering::SeqCst);
+        if left < 0 {
+            return resolved;
+        }
+        if left > 0 {
+            self.budget.fetch_sub(1, Ordering::SeqCst);
+            return resolved;
+        }
+        resolved.map_endpoint(|_| {
+            Arc::new(FnEndpoint::new("stopped", |_| {
+                Err(Error::Unavailable(
+                    "the test stopped this write".to_string(),
+                ))
+            }))
+        })
+    }
+
+    fn entries(&self) -> Option<Vec<SpaceEntry>> {
+        self.inner.entries()
+    }
+}
+
+/// The host and the client, with a write budget: a negative one never stops; `n` lets `n`
+/// more writes through and fails every one after.
+pub fn fixture_faulty(name: &str) -> (Fixture, Arc<AtomicI64>) {
+    let budget = Arc::new(AtomicI64::new(-1));
+    let f = build_full(
+        name,
+        |m| m,
+        Vec::new(),
+        Arc::new(SystemClock),
+        None,
+        vocab::EXAMPLE_SHAPES,
+        Some(budget.clone()),
+    );
+    (f, budget)
 }
 
 /// The host and the client, with `more` spaces beside them, under `clock`.
@@ -139,12 +234,61 @@ pub fn fixture_with(
     build(name, mount, more, clock, None)
 }
 
+/// The example shapes as they were before withdrawals: a host that has not yet been given
+/// this version's copy, which refuses a withdrawal.
+pub fn old_example_shapes() -> String {
+    let shapes = vocab::EXAMPLE_SHAPES;
+    let cut = shapes
+        .find("<urn:iki:inquiry:shape:name:example-withdrawal>")
+        .expect("the withdrawal shape");
+    shapes[..cut].to_string()
+}
+
+/// The host and the client, the host opened on `example_shapes` for the examples channel.
+pub fn fixture_with_example_shapes(
+    name: &str,
+    mount: impl FnOnce(Mount) -> Mount,
+    example_shapes: &str,
+) -> Fixture {
+    build_with(
+        name,
+        mount,
+        Vec::new(),
+        Arc::new(SystemClock),
+        None,
+        example_shapes,
+    )
+}
+
 fn build(
     name: &str,
     mount: impl FnOnce(Mount) -> Mount,
     more: Vec<Arc<dyn Space>>,
     clock: Arc<dyn Clock>,
-    counting: Option<(String, Arc<AtomicUsize>)>,
+    counting: Option<Recorder>,
+) -> Fixture {
+    build_with(name, mount, more, clock, counting, vocab::EXAMPLE_SHAPES)
+}
+
+fn build_with(
+    name: &str,
+    mount: impl FnOnce(Mount) -> Mount,
+    more: Vec<Arc<dyn Space>>,
+    clock: Arc<dyn Clock>,
+    counting: Option<Recorder>,
+    example_shapes: &str,
+) -> Fixture {
+    build_full(name, mount, more, clock, counting, example_shapes, None)
+}
+
+fn build_full(
+    name: &str,
+    mount: impl FnOnce(Mount) -> Mount,
+    more: Vec<Arc<dyn Space>>,
+    clock: Arc<dyn Clock>,
+    counting: Option<Recorder>,
+    example_shapes: &str,
+    faults: Option<Arc<AtomicI64>>,
 ) -> Fixture {
     let dir = std::env::temp_dir().join(format!("ikigai-inquiry-{name}-{}", std::process::id()));
     let (config, state) = (dir.join("config"), dir.join("state"));
@@ -153,7 +297,7 @@ fn build(
     std::fs::create_dir_all(config.join("collabs")).unwrap();
     write(&config, "layers/inquiry.context.jsonld", vocab::CONTEXT);
     write(&config, "layers/inquiry.shapes.ttl", vocab::INQUIRY_SHAPES);
-    write(&config, "layers/example.shapes.ttl", vocab::EXAMPLE_SHAPES);
+    write(&config, "layers/example.shapes.ttl", example_shapes);
     write(&config, "layers/intent.shapes.ttl", vocab::INTENT_SHAPES);
     // Every layer as a deployment writes it: `entry_max = "64KiB"`, since the edge admits
     // 10,000 characters of any script, past the layer host's default 16 KiB (README).
@@ -200,7 +344,8 @@ fn build(
         ));
     }
     manifest.push_str(
-        "[[mount]]\nlayer = \"inquiry-example-b\"\nbrian = [\"say\"]\nchris = [\"say\"]\n\
+        "[[mount]]\nlayer = \"inquiry-example-b\"\nbrian = [\"read\", \"say\"]\n\
+         chris = [\"read\", \"say\"]\n\
          auditor = [\"read\"]\n\n[[mount]]\nlayer = \"inquiry-intent-b\"\nbrian = [\"out\"]\n\
          chris = [\"out\"]\nairlock = [\"read\", \"take\"]\nauditor = [\"read\"]\n",
     );
@@ -242,10 +387,18 @@ fn build(
     let client = ikigai_inquiry::space(mount(Mount::new(Layers::for_owner("b").unwrap())));
     let layers: Arc<dyn Space> = Arc::new(ikigai_layers::space(&host));
     let layers = match counting {
-        Some((target, reads)) => Arc::new(Counting {
+        Some((target, reads, limits)) => Arc::new(Counting {
             inner: layers,
             target,
             reads,
+            limits,
+        }),
+        None => layers,
+    };
+    let layers: Arc<dyn Space> = match faults {
+        Some(budget) => Arc::new(Faulty {
+            inner: layers,
+            budget,
         }),
         None => layers,
     };
@@ -359,4 +512,69 @@ pub fn sender_of(id: &str) -> String {
     blake3::hash(format!("sender-of-{id}").as_bytes())
         .to_hex()
         .to_string()
+}
+
+/// Structural checks a screen reader and keyboard user depend on, on one parsed page.
+pub fn check_structure(html: &str) {
+    let doc = roxmltree::Document::parse_with_options(
+        html,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("not well-formed: {e}\n{html}"));
+    let root = doc.root_element();
+    assert_eq!(
+        root.attribute("lang"),
+        Some("en"),
+        "the page names its language"
+    );
+    let all: Vec<_> = doc.descendants().filter(|n| n.is_element()).collect();
+    let named = |tag: &'static str| all.iter().filter(move |n| n.tag_name().name() == tag);
+    let title = named("title").next().expect("a title");
+    assert!(!title.text().unwrap_or_default().trim().is_empty());
+    assert_eq!(named("main").count(), 1, "one main landmark");
+    assert_eq!(named("h1").count(), 1, "one h1");
+    // Headings never skip a level.
+    let mut last = 0;
+    for n in &all {
+        if let Some(level) = n
+            .tag_name()
+            .name()
+            .strip_prefix('h')
+            .and_then(|d| d.parse::<u32>().ok())
+        {
+            assert!(level <= last + 1, "h{level} after h{last}");
+            last = level;
+        }
+    }
+    // Every id is unique, and everything that points at one finds it.
+    let mut ids = BTreeSet::new();
+    for n in &all {
+        if let Some(id) = n.attribute("id") {
+            assert!(ids.insert(id.to_string()), "duplicate id {id}");
+        }
+    }
+    for n in &all {
+        for a in ["aria-labelledby", "aria-describedby"] {
+            if let Some(target) = n.attribute(a) {
+                assert!(ids.contains(target), "{a}={target} names no element");
+            }
+        }
+    }
+    // Every control has a name in words.
+    for n in named("button").chain(named("a")) {
+        let words: String = n.descendants().filter_map(|d| d.text()).collect();
+        assert!(!words.trim().is_empty(), "a control without words");
+    }
+    for n in named("form") {
+        assert_eq!(n.attribute("method"), Some("post"));
+    }
+    for n in named("th") {
+        assert!(
+            n.attribute("scope").is_some(),
+            "a header cell with no scope"
+        );
+    }
 }

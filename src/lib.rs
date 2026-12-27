@@ -92,12 +92,19 @@
 //! | --- | --- | --- |
 //! | `urn:iki:inquiry:view:name:pending` | Source | the pending inquiries, by site, newest first (HTML) |
 //! | `urn:iki:inquiry:view:name:spam` | Source | one day's spam, `day=YYYY-MM-DD` or today (HTML) |
+//! | `urn:iki:inquiry:view:name:confirmed` | Source | what a person confirmed as spam, newest first, 50 to a page, `before=` or `after=` (HTML) |
 //! | `urn:iki:inquiry:action:name:{action}` | Sink | one [`Action`] on `inquiry=<id>` (text) |
 //!
 //! Every request runs under the caller's own grant: the client holds no authority of its
 //! own, so what a person can do through it is what their layer grants allow. A person who
 //! uses every view and action holds, on the mount's layers: `read`, `out` and `take` on
-//! inquiry and spam, `read` and `take` on holding, `say` on examples, and `out` on intents.
+//! inquiry and spam, `read` and `take` on holding, `read` and `say` on examples, and `out` on
+//! intents. The confirmed view reads examples; Confirm as spam and Spam on a held inquiry read
+//! it too, so that a retry saves no second example.
+//!
+//! Confirm as spam keeps the whole message in the spam layer, marked confirmed, the sender's
+//! name and reply address included, until a person removes it or moves it back: a stranger's
+//! words are kept longer than when confirming took them away. Nothing removes them by age.
 //! The held actions (Not spam and Spam on a held inquiry) take from holding. The pending view
 //! reads holding to list what is not yet judged, so a grant without `read` on holding fails
 //! the whole pending page, not only its held section.
@@ -157,6 +164,8 @@ pub use store::{Change, MemoryStore, Store, Version};
 pub const PENDING_VIEW: &str = "urn:iki:inquiry:view:name:pending";
 /// The day's spam view.
 pub const SPAM_VIEW: &str = "urn:iki:inquiry:view:name:spam";
+/// The confirmed spam view.
+pub const CONFIRMED_VIEW: &str = "urn:iki:inquiry:view:name:confirmed";
 
 /// The layers client for one mount: its views, its actions, and the templates and data
 /// they are filled from.
@@ -207,11 +216,6 @@ pub fn space(mount: Mount) -> EndpointSpace {
                 ikigai_fn::compose_over(named(view::SPAM_ROW_TEMPLATE)).named("inquiry-spam-row"),
             )
             .bind(
-                Exact::new(view::SPAM_ROW_CONFIRMED),
-                ikigai_fn::compose_over(named(view::SPAM_ROW_CONFIRMED_TEMPLATE))
-                    .named("inquiry-spam-row-confirmed"),
-            )
-            .bind(
                 Exact::new(view::SPAM_DAY),
                 ikigai_fn::compose_over(named(view::SPAM_DAY_TEMPLATE)).named("inquiry-spam-day"),
             )
@@ -225,6 +229,44 @@ pub fn space(mount: Mount) -> EndpointSpace {
                 template("urn:iki:inquiry:data:spam:date:{day}:part:{part}"),
                 view::SpamData(mount.clone()),
             );
+    }
+    if mount.views.contains(&View::Confirmed) {
+        for (rendered, template, name) in [
+            (
+                view::CONFIRMED_ROW,
+                view::CONFIRMED_ROW_TEMPLATE,
+                "inquiry-confirmed-row",
+            ),
+            (
+                view::CONFIRMED_ROW_EXAMPLE,
+                view::CONFIRMED_ROW_EXAMPLE_TEMPLATE,
+                "inquiry-confirmed-row-example",
+            ),
+            (
+                view::CONFIRMED_ROW_MOVED,
+                view::CONFIRMED_ROW_MOVED_TEMPLATE,
+                "inquiry-confirmed-row-moved",
+            ),
+            (
+                view::CONFIRMED_ROW_WAITING,
+                view::CONFIRMED_ROW_WAITING_TEMPLATE,
+                "inquiry-confirmed-row-waiting",
+            ),
+            (
+                view::CONFIRMED_ROW_UNCOUNTED,
+                view::CONFIRMED_ROW_UNCOUNTED_TEMPLATE,
+                "inquiry-confirmed-row-uncounted",
+            ),
+        ] {
+            space = space.bind(
+                Exact::new(rendered),
+                ikigai_fn::compose_over(named(template)).named(name),
+            );
+        }
+        space = space.bind(
+            Exact::new(CONFIRMED_VIEW),
+            view::ConfirmedView(mount.clone()),
+        );
     }
     space
 }

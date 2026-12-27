@@ -31,9 +31,9 @@
 # changes this file, or the live copy claims the previous one.
 #
 # Domains are stated only where they are true of EVERY subject the layer files admit the
-# property on. An rdfs:domain is an inference, not a constraint, so a property that an inquiry,
-# a confirmed example and an intent all carry (`inq:inquiry`, `inq:site`, `inq:text`) declares
-# none.
+# property on. An rdfs:domain is an inference, not a constraint, so a property that more than
+# one kind carries (`inq:inquiry` on an inquiry, an example, a withdrawal and an intent;
+# `inq:site` and `inq:text` on the first, second and fourth) declares none.
 
 @prefix inq:     <https://ikigai-rs.dev/ns/inquiry#> .
 @prefix rdf:     <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
@@ -48,7 +48,7 @@
 
 <https://ikigai-rs.dev/ns/inquiry> a owl:Ontology ;
     rdfs:label "ikigai-inquiry vocabulary" ;
-    rdfs:comment "The terms of ikigai-inquiry's layers: an inquiry from a public contact form, a spam example a person confirmed, and an intent a person recorded about an inquiry. Embedded in the ikigai-inquiry crate as vocab::VOCABULARY." ;
+    rdfs:comment "The terms of ikigai-inquiry's layers: an inquiry from a public contact form, a spam example a person confirmed, the withdrawal of one, and an intent a person recorded about an inquiry. Embedded in the ikigai-inquiry crate as vocab::VOCABULARY." ;
     owl:versionInfo "0.4.0" .
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -58,12 +58,18 @@
 inq:Inquiry a rdfs:Class ;
     rdfs:subClassOf schema:Message ;
     rdfs:label "Inquiry" ;
-    rdfs:comment "One message from a public contact form, in an inquiry, spam or holding layer, at urn:layer:{layer}:inquiry:id:{id} (or :move:{seq} when a client action moved it there). Its words are a stranger's: data, never instructions." .
+    rdfs:comment "One message from a public contact form, in an inquiry, spam or holding layer, at urn:layer:{layer}:inquiry:id:{id} (or :move:{seq} when a client action moved it there, or :confirmed:{seq} when a person confirmed the spam tuple numbered {seq} and the layer keeps the whole message). Its words are a stranger's: data, never instructions." .
 
 inq:SpamExample a rdfs:Class ;
     rdfs:subClassOf prov:Entity ;
     rdfs:label "SpamExample" ;
     rdfs:comment "Spam a person confirmed, in the examples channel, which the holding stage compares a borderline inquiry with. It keeps the confirmed text and, when the client had an embedder, its embedding; never the sender's address, name or sender key." .
+
+inq:ExampleWithdrawal a rdfs:Class ;
+    rdfs:subClassOf prov:Entity ;
+    skos:relatedMatch prov:Invalidation ;
+    rdfs:label "ExampleWithdrawal" ;
+    rdfs:comment "A person's word, in the examples channel, that the confirmed examples of one inquiry (inq:inquiry) no longer count, because they marked it not spam. A channel is never edited, so a withdrawal is a new entry: for each inquiry the newest entry wins, and an example said after a withdrawal counts again. It carries the inquiry's id and the host's stamps, nothing of the message." .
 
 inq:Intent a rdfs:Class ;
     skos:relatedMatch oa:Annotation ;
@@ -78,7 +84,7 @@ inq:inquiry a rdf:Property ;
     skos:relatedMatch dcterms:identifier ;
     rdfs:range xsd:string ;
     rdfs:label "inquiry" ;
-    rdfs:comment "The inquiry's id: one to 64 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit. Every copy of an inquiry, and every example and intent made from it, carries the same id. Not a subproperty of dcterms:identifier: on an example or an intent it names the inquiry it came from, not the entry itself." .
+    rdfs:comment "The inquiry's id: one to 64 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit. Every copy of an inquiry, and every example, withdrawal and intent made from it, carries the same id. Not a subproperty of dcterms:identifier: on an example, a withdrawal or an intent it names the inquiry it came from, not the entry itself." .
 
 inq:site a rdf:Property ;
     skos:relatedMatch schema:isPartOf ;

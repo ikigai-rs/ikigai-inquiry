@@ -194,11 +194,14 @@ pub fn edge() -> Capability {
     .unwrap()
 }
 
-/// A person: confirms examples, directly or through the client's `confirm-spam`.
+/// A person: confirms examples, directly or through the client's `confirm-spam`, which reads
+/// the examples (so a retry saves no second) and keeps the message in spam (`out`).
 pub fn brian() -> Capability {
     Capability::scoped([
+        "urn:cap:layer:read:inquiry-example-b",
         "urn:cap:layer:say:inquiry-example-b",
         "urn:cap:layer:read:inquiry-spam-b",
+        "urn:cap:layer:out:inquiry-spam-b",
         "urn:cap:layer:take:inquiry-spam-b",
         "urn:cap:layer:out:inquiry-intent-b",
     ])
@@ -273,12 +276,12 @@ pub fn fixture(name: &str, policy: Policy) -> Fixture {
     let manifest = "\
         [[mount]]\nlayer = \"inquiry-hold-b\"\nedge = [\"out\"]\nworker-a = [\"read\", \"take\"]\n\
         worker-b = [\"read\", \"take\"]\nauditor = [\"read\"]\n\n\
-        [[mount]]\nlayer = \"inquiry-spam-b\"\nedge = [\"out\"]\nbrian = [\"read\", \"take\"]\n\
+        [[mount]]\nlayer = \"inquiry-spam-b\"\nedge = [\"out\"]\nbrian = [\"read\", \"out\", \"take\"]\n\
         worker-a = [\"read\", \"out\"]\n\
         worker-b = [\"read\", \"out\"]\nauditor = [\"read\"]\n\n\
         [[mount]]\nlayer = \"inquiry-b\"\nworker-a = [\"read\", \"out\"]\n\
         worker-b = [\"read\", \"out\"]\nauditor = [\"read\"]\n\n\
-        [[mount]]\nlayer = \"inquiry-example-b\"\nbrian = [\"say\"]\nworker-a = [\"read\"]\n\
+        [[mount]]\nlayer = \"inquiry-example-b\"\nbrian = [\"read\", \"say\"]\nworker-a = [\"read\"]\n\
         worker-b = [\"read\"]\nauditor = [\"read\"]\n\n\
         [[mount]]\nlayer = \"inquiry-intent-b\"\nbrian = [\"out\"]\nauditor = [\"read\"]\n";
     write(&config, "collabs/b.toml", manifest);
@@ -478,6 +481,23 @@ pub fn confirm(f: &Fixture, inquiry: &str, words: &str, vector: &[f32], model: &
         &[("content", &node.to_string())],
     )
     .expect("the shapes admit a confirmed example");
+}
+
+/// A person withdraws every example of `inquiry` so far: a new entry, nothing edited.
+pub fn withdraw(f: &Fixture, inquiry: &str) {
+    let node = json!({
+        "@id": "urn:layer:new",
+        "@type": format!("{INQ}ExampleWithdrawal"),
+        format!("{INQ}inquiry"): inquiry,
+    });
+    issue(
+        &f.kernel,
+        &brian(),
+        Verb::Sink,
+        "urn:layer:inquiry-example-b:say",
+        &[("content", &node.to_string())],
+    )
+    .expect("the shapes admit a withdrawal");
 }
 
 /// The pending tuples of `layer`, as the layer's JSON-LD graph.

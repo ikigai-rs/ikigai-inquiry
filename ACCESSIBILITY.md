@@ -6,7 +6,7 @@ conformance claim. Adapted from the
 
 | Field | Value |
 |---|---|
-| Target | WCAG 2.2 Level AA, for any page that presents this repository's output: the layers client's two views and its action messages, the holding stage's answer, and the edge's plain-text answers |
+| Target | WCAG 2.2 Level AA, for any page that presents this repository's output: the layers client's three views and its action messages, the holding stage's answer, and the edge's plain-text answers |
 | Status | Evaluation in progress. No conformance claim. |
 | Owner | the maintainers of this repository |
 | Report a barrier | [a GitHub issue](https://github.com/ikigai-rs/ikigai-inquiry/issues/new?labels=accessibility) with the `accessibility` label; anything security-sensitive through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-inquiry/security/advisories/new) |
@@ -22,8 +22,9 @@ Three parts: the layers client (`src/view.rs`, `src/action.rs`), the holding sta
 | Output | Where | What a person reads |
 |---|---|---|
 | The pending inquiries | `urn:iki:inquiry:view:name:pending`, a whole HTML page | a count, then a section per site, each inquiry newest first: an excerpt as its heading, when it arrived, the reply address, the full message behind a disclosure, a reply link, and buttons; then, when any are held, a "Not yet judged" section (its own heading, a sub-section per site) with the same fields and the buttons Not spam and Spam |
-| The day's spam | `urn:iki:inquiry:view:name:spam`, a whole HTML page | a count, two tables (arrivals by site, by what sent them to spam), then each arrival: an excerpt as its heading, site, reason in words ("a person confirmed it as spam" for one a person marked Spam while it was not yet judged), time, the full message behind a disclosure, and buttons (no "Confirm as spam" on an arrival a person already confirmed). Above them a "Days" navigation with links "Previous day, {day}" and "Next day, {day}" (no Next on today), at the host's spam view path when the mount names one; under it a "Days with spam waiting" navigation: a disclosure whose summary is the total in words ("115 waiting on 34 days"), open when the day shown has no spam and closed otherwise, holding one link per day with spam waiting, newest first, with the date and the count in words ("2026-12-23: 6 waiting"), the day shown marked `aria-current="page"`; with nothing waiting on any day, the sentence "No spam is waiting on any day." and no list; the heading names the day shown |
-| An action's answer | `urn:iki:inquiry:action:name:{action}`, one line of `text/plain` | what was done, for example "Moved inquiry a1 from spam to your inquiries." A refusal is the kernel's typed error. |
+| The day's spam | `urn:iki:inquiry:view:name:spam`, a whole HTML page | a count, two tables (arrivals by site, by what sent them to spam), then each arrival: an excerpt as its heading, site, reason in words ("a person confirmed it as spam" for one a person marked Spam while it was not yet judged), time, the full message behind a disclosure, and buttons. Spam a person confirmed is not listed or counted here: it is on the confirmed page. Above them a "Days" navigation with links "Previous day, {day}" and "Next day, {day}" (no Next on today), at the host's spam view path when the mount names one; under it a "Days with spam waiting" navigation: a disclosure whose summary is the total in words ("115 waiting on 34 days"), open when the day shown has no spam and closed otherwise, holding one link per day with spam waiting, newest first, with the date and the count in words ("2026-12-23: 6 waiting"), the day shown marked `aria-current="page"`; with nothing waiting on any day, the sentence "No spam is waiting on any day." and no list; the heading names the day shown |
+| Confirmed spam | `urn:iki:inquiry:view:name:confirmed`, a whole HTML page | a count in words ("120 inquiries confirmed as spam. Showing 1 to 50, newest first."), a "Pages" navigation with "Newer confirmed spam, 1 to 50" and "Older confirmed spam, 101 to 120" (only the ones that lead somewhere), then each row, newest first: its excerpt as its heading (`<h2>`), the site, "Confirmed as spam" and when, then one sentence of what is kept: "Name given: … Reply address: …" with the buttons Not spam, Remove and Block sender while the message is kept; "No reply address was kept: only the text of the example is." with no buttons when it was removed or confirmed before this version; "Marked not spam and moved back to your inquiries, but its example could not be withdrawn, so it still counts as confirmed spam. Withdraw the example stops it counting and leaves the message where it is." with the one button "Withdraw the example" when the withdrawal did not happen, whether or not the inquiry was since marked handled (only a move back after the example was saved counts); "Waiting on the spam page again, where its actions are. Its example still counts as confirmed spam; Not spam there withdraws it." with no buttons when the message was flagged back to spam since. Above the rows, when spam holds a confirmed copy whose example no longer counts: "N inquiries kept in spam as confirmed, with no example counting:" then one row each (excerpt heading, "Site: …. Received …. Kept in spam as confirmed, but no example of it counts as confirmed spam.", name and reply address, the full message, and Not spam, Remove and Block sender). Every name, reply address and site inside a sentence is in its own `<bdi>`, so a direction control in it cannot reorder the words around it. The full message is behind a disclosure. The page links repeat after the rows ("Pages, again"). With nothing confirmed: "Nothing is confirmed as spam." When the host sets both view paths, the spam page and this one carry an "Other spam pages" navigation with one link in words ("Spam you confirmed", "Spam waiting, by day") |
+| An action's answer | `urn:iki:inquiry:action:name:{action}`, one line of `text/plain` | what was done, for example "Moved inquiry a1 from spam to your inquiries." The confirmed page's actions answer "Moved inquiry s1 from confirmed spam to your inquiries and withdrew its example.", "Took the confirmed copy of inquiry s1 out of spam. The layer host still keeps a receipt of what was taken, name and address included, until the spam layer's retain setting expires it, and forever when the layer has none. Its example is still kept as confirmed spam." followed by one sentence of what is left: "No other copy of the message is pending, so no page shows its sender's name or reply address.", or "Another copy of the message, its name and reply address included, is still pending: under Not yet judged on the inquiries page. Act on it there." (or "in your inquiries", "on the spam page"); Withdraw the example answers "Withdrew the example of inquiry s1. The message was moved back earlier." or "The example of inquiry s1 could not be withdrawn: {why}. It still counts as confirmed spam. The message was moved back earlier."; a move whose examples could not be read answers "… The move stands, but its example could not be checked: the examples layer could not be read. If inquiry s1 is listed on the confirmed spam page, Withdraw the example in its row stops it counting."; or, when the example could not be withdrawn, a sentence that says the move stands, why in words ("the examples layer refused it, because its host does not have this version's example shapes yet" only when the host refused; "you may not write to the examples layer"; "the examples layer answered an error"), that the example still counts, and that "Withdraw the example" on the confirmed spam page finishes it. Not spam on the spam page and on a held inquiry end "and withdrew its example." when they withdrew one. A refusal is the kernel's typed error; an action of the spam page on confirmed spam says it is "already handled", who confirmed it, and that Not spam on the confirmed spam page undoes it. |
 
 The views carry no inline style (a strict CSP refuses one); the host styles
 `.inquiry-message` with `white-space: pre-line` so a message keeps its line breaks.
@@ -49,10 +50,13 @@ keyed data resources, named templates, form targets and removal of old aliases.
 #### The rules the views follow
 
 - **Meaning in words.** Every button and link says what it does in words ("Mark handled",
-  "Move to spam", "Block sender", "Not spam", "Confirm as spam", "Remove", "Write a reply").
+  "Move to spam", "Block sender", "Not spam", "Confirm as spam", "Remove", "Write a reply",
+  "Older confirmed spam, 51 to 100"). A confirmed row without buttons says why in a sentence,
+  so their absence is never the only sign.
   Nothing is carried by color, icon or position alone; the pages ship no styles and no script.
 - **Structure to navigate by.** `lang="en"`, a `<title>`, one `<main>` and one `<h1>`; an
-  `<h2>` per site (or per summary table) and an `<h3>` per inquiry, never skipping a level;
+  `<h2>` per site (or per summary table) and an `<h3>` per inquiry, never skipping a level (on
+  the confirmed page, with no sections, an `<h2>` per row);
   each inquiry an `<article>` labelled by its heading, in an ordered list; the actions of
   one inquiry a labelled group.
 - **Repeated controls tell themselves apart.** Every inquiry has the same buttons, so each
@@ -76,7 +80,12 @@ keyed data resources, named templates, form targets and removal of old aliases.
   stand between the links and the day's arrivals, and open when the day shown has none, so
   the way to a day that has some is in view.
 - **Empty states in words**: "No inquiries are waiting.", "No spam arrived on
-  2026-11-14 that is still waiting." and "No spam is waiting on any day."
+  2026-11-14 that is still waiting.", "No spam is waiting on any day." and "Nothing is
+  confirmed as spam."
+- **A long list in pages, said in words.** The confirmed page shows at most 50 rows; the links
+  to the other pages say which rows they hold, and repeat after the last row so a keyboard or
+  screen reader user at the end of the list does not travel back up to go on. The two
+  navigations have different names ("Pages", "Pages, again").
 - Every button is a real `<button>` in a `<form method="post">`, so it works from the
   keyboard and without script.
 
@@ -93,14 +102,21 @@ total and of each link, the singular ("1 waiting on 1 day"), that only the day s
 `aria-current="page"`, that the disclosure is open exactly when the day shown has no spam,
 the sentence when nothing waits, the link path with and without the mount's view path, a
 store of 105 arrivals, and that no text, site, address or id of an inquiry reaches the list.
-`tests/actions.rs` pins each action's message.
+`tests/confirmed.rs` renders the confirmed page against a real layer host and runs the same
+structural checks on every page it draws; it checks the exact words of the count, the page
+links (with and without the mount's path) and each kind of row, that a row without a kept
+message has no buttons and says why, that hostile text is escaped and an excerpt has no
+direction override, that no embedding, model name or digest reaches the page, and the links
+between the spam and confirmed pages. `tests/actions.rs` and `tests/confirmed.rs` pin each
+action's message.
 
 #### Not yet known
 
 No screen reader, magnifier or voice-control user has used these pages, and no automated
 WCAG engine (axe, for example) has run on them: the checks above are structural. Contrast
 and focus visibility belong to the host's styles, since these pages ship none. Times are in
-UTC, not the reader's zone.
+UTC, not the reader's zone. On the confirmed page, the row numbers a page link names are
+counted when the page is drawn: spam confirmed or withdrawn in between shifts them.
 
 ### The holding stage
 
@@ -176,3 +192,4 @@ technology, if you are comfortable sharing them. Anything security-sensitive goe
 | 2026-11-16 | No inline style in the views; the full message's line breaks come from the host's `.inquiry-message` rule. |
 | 2026-12-10 | "Not yet judged" section with Not spam and Spam; full message on spam rows; day links on the spam view (at the host's view path when set); confirmed spam reads "a person confirmed it as spam" and offers no second "Confirm as spam"; the refusal of one says "already handled". |
 | 2026-12-27 | The spam view's list of days with spam waiting: a disclosure with the total as its summary, a link per day with its count in words, the day shown marked current, and the empty state in a sentence. |
+| 2026-12-27 | The confirmed spam page: rows newest first, 50 to a page with links in words, what is kept said in a sentence, buttons only while the message is kept; links between the spam and confirmed pages; the confirmed page's action answers, including the one that says an example could not be withdrawn. Confirmed spam leaves the spam page. Second rework: the "Waiting on the spam page again" row; Remove says what is still pending; Withdraw the example's own answer; "could not be checked" answers. |

@@ -462,6 +462,12 @@ fn a_confirmed_spam_trains_from_the_intents_text_once_its_copy_is_taken() {
     let answer = e.submit("x@spam.test", "cheap pills").unwrap();
     let id = e.id_of(&answer);
     act(&e.f, &person(BRIAN), "confirm-spam", &id).unwrap();
+    // The copy the edge wrote is taken; what is left is the confirmed copy that keeps the
+    // whole message (ledger #5296), until a person removes it from the confirmed page.
+    let spam = pending(&e.f, "inquiry-spam-b");
+    assert_eq!(spam.len(), 1);
+    assert_eq!(spam[0]["reason"], "confirmed");
+    act(&e.f, &person(BRIAN), "confirmed-remove", &id).unwrap();
     assert!(pending(&e.f, "inquiry-spam-b").is_empty());
     assert_eq!(e.apply().unwrap(), format!("trained spam (added) {id}\n"));
     let key = "cheap pills\u{1f}\u{1f}\u{1f}";
@@ -760,7 +766,10 @@ fn the_longest_message_in_any_script_is_routed_and_moved() {
         act(&e.f, &person(BRIAN), "flag-spam", &id).unwrap();
         act(&e.f, &person(BRIAN), "confirm-spam", &id).unwrap();
     }
-    assert!(pending(&e.f, "inquiry-spam-b").is_empty());
+    // Both messages are kept whole in spam, marked confirmed (ledger #5296).
+    let spam = pending(&e.f, "inquiry-spam-b");
+    assert_eq!(spam.len(), 2);
+    assert!(spam.iter().all(|t| t["reason"] == "confirmed"));
     assert_eq!(examples(&e.f).len(), 2);
 }
 
