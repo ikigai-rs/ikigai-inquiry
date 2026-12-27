@@ -349,7 +349,7 @@ fn held_inquiries_are_listed_as_not_yet_judged_with_full_text() {
     assert!(page.contains("<p>2 inquiries held, from 1 site."), "{page}");
     // Full text, reply address and link, as a pending row has.
     assert!(page.contains(" tail</p></details>"), "{page}");
-    assert!(page.contains("Reply address: ada@example.org."));
+    assert!(page.contains("Reply address: <bdi>ada@example.org</bdi>."));
     assert!(
         page.contains("href=\"mailto:ada@example.org?subject=Your%20inquiry%20on%20a.example\"")
     );

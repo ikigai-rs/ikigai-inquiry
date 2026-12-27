@@ -140,8 +140,24 @@ Confirm as spam no longer drops the message: the whole message stays in the spam
 `confirmed`, **the sender's name and reply address included**, until a person presses Remove or
 Not spam on the confirmed page. A stranger's name and address are therefore kept longer than
 before, for as long as nobody removes them; nothing removes them by age. The layer host seals
-them at rest as it seals every tuple. Remove on the confirmed page forgets them and keeps only
-the example's text, which never held them.
+them at rest as it seals every tuple.
+
+Remove on the confirmed page takes the message out of the spam layer, so no page shows the name
+or the address again, and keeps only the example's text, which never held them. **It does not
+erase them.** The layer host keeps a receipt of every taken tuple, its name, address and text
+included, until the layer's `retain` setting expires it, and forever when the layer has none.
+The same holds for a message taken from the inquiry layer (Respond) or moved out of it. Set
+`retain` on the spam and inquiry layers: that is what erases them.
+
+No action takes the last pending copy of a message unless a person asked for it to be removed: a
+move writes its copy, reads it back as pending, and only then takes the old one. A copy written
+once and taken since is written again under a new name (`…:r1`, `…:r2`). Not spam and Remove on
+the confirmed page take only the copy a stopped Confirm as spam left beside the confirmed one
+(the one whose place in the feed is in the confirmed copy's name), and take it first. Not spam
+on the spam page and on a held inquiry withdraw an example a stopped Confirm as spam or Spam left
+counting. A message marked not spam whose example could not be withdrawn keeps its row on the
+confirmed page, handled or not, with the button "Withdraw the example". A confirmed copy kept in
+spam whose example no longer counts is listed on the confirmed page with its actions.
 
 Every step of Confirm as spam and of Not spam on the confirmed page can run again. A stop
 between any two steps (an error, a refused grant, a crash) never loses the message, and the
@@ -149,8 +165,9 @@ same action again finishes the rest: no second example (the channel is read firs
 intent (named by the copy it is about). Until a layer host has this version's
 `layers/example.shapes.ttl`, it refuses a withdrawal: Not spam on the confirmed page still moves
 the message back and trains it, and its answer says in words that the example could not be
-withdrawn; the row then says the same and offers no Not spam. Once the host has the new shapes,
-posting `confirmed-not-spam inquiry=<id>` again withdraws it.
+withdrawn; the row then says the same and offers "Withdraw the example" instead of a second Not
+spam, even after the inquiry is marked handled. Once the host has the new shapes, that button (it
+posts `confirmed-not-spam inquiry=<id>`) withdraws it.
 
 An example confirmed before this version kept no message: its row shows the example's text,
 says that no reply address was kept, and offers no actions.

@@ -8,6 +8,12 @@
 //! Conflict naming who took it, before anything is written. An intent is written only after
 //! its take succeeded, so a lost race trains nothing.
 //!
+//! No take happens unless a copy of the message is known to be PENDING elsewhere, or a person
+//! asked for the message to be removed: a used name says only that a copy was written once, and
+//! the host answers a replayed write the same even after its tuple was taken. So the confirm and
+//! confirmed-view moves read their copy back as pending first, and write it again under a new
+//! name (`…:r{n}`) when the first was taken since.
+//!
 //! Confirm as spam keeps the message: it saves the example, OUTs a confirmed copy into the SAME
 //! spam layer (named `…:confirmed:{seq}`, apart from any move's name), THEN TAKEs the unconfirmed
 //! one, then trains. Its undo on the confirmed view, Not spam, moves the confirmed copy back to
@@ -112,10 +118,14 @@ impl Action {
 
     fn summary(self) -> &'static str {
         match self {
-            Action::Remove => "Takes the inquiry from spam, with no training and no example.",
+            Action::Remove => {
+                "Takes the inquiry from spam, with no training and no example. The layer host \
+                 keeps a receipt of the taken tuple until the spam layer's retain expires it."
+            }
             Action::NotSpam => {
-                "Moves the inquiry from spam to inquiry (out the copy, then take the old), and \
-                 writes an intent to train it as ham."
+                "Moves the inquiry from spam to inquiry (out the copy, then take the old), \
+                 writes an intent to train it as ham, and withdraws an example of it that still \
+                 counts."
             }
             Action::ConfirmSpam => {
                 "Adds the inquiry to the examples channel, embedded by the mount's local \
@@ -134,8 +144,9 @@ impl Action {
                  written from the view's mailto: link."
             }
             Action::HeldNotSpam => {
-                "Moves the inquiry from holding to inquiry (out the copy, then take the old), and \
-                 writes an intent to train it as ham."
+                "Moves the inquiry from holding to inquiry (out the copy, then take the old), \
+                 writes an intent to train it as ham, and withdraws an example of it that still \
+                 counts."
             }
             Action::HeldSpam => {
                 "Adds the inquiry to the examples channel, moves it from holding to spam marked \
@@ -146,11 +157,14 @@ impl Action {
                 "Moves confirmed spam back to inquiry (out the copy, then take the old), writes \
                  an intent to train it as ham, and then withdraws its example. When the examples \
                  layer refuses the withdrawal, the move and the intent stand and the answer says \
-                 so."
+                 so; posted again for a message moved back, handled or not, whose example still \
+                 counts, it finishes the withdrawal (the view's Withdraw the example)."
             }
             Action::ConfirmedRemove => {
-                "Takes confirmed spam's message from spam, so its sender's name and reply \
-                 address are gone; its example stays."
+                "Takes confirmed spam's message from spam, so no page shows its sender's name \
+                 or reply address; its example stays. The layer host keeps a receipt of the \
+                 taken tuple, name and address included, until the spam layer's retain expires \
+                 it, and forever without one."
             }
         }
     }
@@ -242,11 +256,113 @@ async fn unconfirmed(inv: &Invocation<'_>, spam: &str, id: &str) -> Result<Inqui
 
 /// OUT `tuple`, where a used name is the same tuple already written: a retry, or another
 /// person's identical step. Every name this is used for is fixed by the copy it came from.
+/// For intents only: a used name for a copy of a message may be one taken since.
 async fn out_once(inv: &Invocation<'_>, layer: &str, tuple: &Value) -> Result<()> {
     match layer::out(inv, layer, tuple).await {
         Ok(()) | Err(Error::Conflict(_)) => Ok(()),
         Err(e) => Err(e),
     }
+}
+
+/// How many names [`out_pending`] tries for one copy before it gives up.
+const AGAIN: u32 = 32;
+
+/// OUT the copy `tuple` of a message so that it is known to be PENDING in `layer` before
+/// anything takes its source. A used name whose tuple is still pending is the same copy (a
+/// retry); a used name whose tuple was taken since says only that a copy was written once, so
+/// the copy is written again under the next name ([`layer::again`]).
+async fn out_pending(inv: &Invocation<'_>, layer: &str, tuple: &Value) -> Result<()> {
+    let first = tuple["@id"].as_str().unwrap_or_default().to_string();
+    let mut tuple = tuple.clone();
+    for n in 0..=AGAIN {
+        let name = if n == 0 {
+            first.clone()
+        } else {
+            layer::again(&first, n)
+        };
+        tuple["@id"] = Value::String(name.clone());
+        // The host answers a replay of the same tuple as it answered the first write, even
+        // when that tuple was taken since: only a pending read says the copy is there.
+        match layer::out(inv, layer, &tuple).await {
+            Ok(()) | Err(Error::Conflict(_)) => {
+                if layer::is_pending(inv, layer, &name).await? {
+                    return Ok(());
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(Error::Conflict(format!(
+        "a copy of this inquiry was written to layer `{layer}` and taken {AGAIN} times; \
+         nothing was taken"
+    )))
+}
+
+/// The unconfirmed copy a stopped Confirm as spam left beside `confirmed`: the one whose place
+/// in the feed is the one in the confirmed copy's name. Any other copy, such as one a person
+/// flagged since, is not it.
+fn leftover<'a>(spam: &str, all: &'a [Inquiry], confirmed: &Inquiry) -> Option<&'a Inquiry> {
+    let seq = layer::copied_from(&confirmed.subject, spam, &confirmed.id, "confirmed")?;
+    all.iter().find(|i| !is_confirmed(i) && i.seq == seq)
+}
+
+/// Take `copy` from `layer`, where a Conflict means someone took it already.
+async fn take_if_there(inv: &Invocation<'_>, layer: &str, copy: &Inquiry) -> Result<()> {
+    match layer::take(inv, layer, &copy.subject).await {
+        Ok(_) | Err(Error::Conflict(_)) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// What became of a live example when its message was marked not spam.
+enum Withdrawn {
+    /// No example of the inquiry counts.
+    NoExample,
+    /// A withdrawal was said.
+    Done,
+    /// The examples layer refused the withdrawal: its host's copy of the example shapes has
+    /// no withdrawal class yet.
+    Refused,
+    /// The person may not write to the examples layer.
+    NotAllowed,
+    /// Anything else: the layer could not be reached, or failed.
+    Failed,
+}
+
+/// Withdraw the example of `id` when one counts. The move and the intent before it stand
+/// whatever this answers.
+async fn withdraw(inv: &Invocation<'_>, mount: &Mount, id: &str) -> Result<Withdrawn> {
+    let examples = &mount.layers.examples;
+    if !example::is_kept(inv, examples, id).await? {
+        return Ok(Withdrawn::NoExample);
+    }
+    Ok(
+        match layer::say(inv, examples, &layer::withdrawal(id)).await {
+            Ok(()) => Withdrawn::Done,
+            Err(Error::InvalidArgument { .. }) => Withdrawn::Refused,
+            Err(Error::Denied(_)) => Withdrawn::NotAllowed,
+            Err(_) => Withdrawn::Failed,
+        },
+    )
+}
+
+/// The words after a move back about its example, `moved` being what was done.
+fn withdrawn_words(id: &str, moved: &str, outcome: Withdrawn) -> String {
+    let why = match outcome {
+        Withdrawn::NoExample => return format!("{moved}."),
+        Withdrawn::Done => return format!("{moved} and withdrew its example."),
+        Withdrawn::Refused => {
+            "the examples layer refused it, because its host does not have this version's \
+             example shapes yet"
+        }
+        Withdrawn::NotAllowed => "you may not write to the examples layer",
+        Withdrawn::Failed => "the examples layer answered an error",
+    };
+    format!(
+        "{moved}, but its example could not be withdrawn: {why}. The example still counts as \
+         confirmed spam. Withdraw the example, on the confirmed spam page in the row of \
+         inquiry {id}, finishes it."
+    )
 }
 
 /// OUT the copy, THEN TAKE the old.
@@ -343,7 +459,8 @@ async fn confirm_spam(inv: &Invocation<'_>, mount: &Mount, id: &str) -> Result<S
     let said = format!("Confirmed inquiry {id} as spam and kept it as an example.");
     if let Some(old) = all.iter().find(|i| !is_confirmed(i)) {
         keep_example(inv, mount, old).await?;
-        out_once(inv, spam, &layer::confirmed_copy(spam, old)).await?;
+        // The confirmed copy is known to be pending before the old one is taken.
+        out_pending(inv, spam, &layer::confirmed_copy(spam, old)).await?;
         layer::take(inv, spam, &old.subject).await?;
         train(inv, mount, "train-spam", old).await?;
         return Ok(said);
@@ -369,37 +486,48 @@ async fn confirm_spam(inv: &Invocation<'_>, mount: &Mount, id: &str) -> Result<S
     Err(already_confirmed(inv, spam, &confirmed).await)
 }
 
-/// The words of a Not spam on confirmed spam whose example could not be withdrawn.
-fn not_withdrawn(id: &str) -> String {
-    format!(
-        "Moved inquiry {id} from confirmed spam to your inquiries and asked to train it as not \
-         spam, but its example could not be withdrawn: the examples layer refused it. The \
-         example still counts as confirmed spam. Once the layer host has this version's example \
-         shapes, Not spam on inquiry {id} again withdraws it."
-    )
+/// The copy of `id` that a Not spam moved back to `inquiry`, pending or since marked handled,
+/// read as the confirmed copy it came from; the newest when there are several.
+async fn moved_back(inv: &Invocation<'_>, inquiry: &str, id: &str) -> Result<Option<Inquiry>> {
+    let back = |i: &Inquiry| {
+        let seq = layer::copied_from(&i.subject, inquiry, id, "move")?;
+        (i.id == id && i.reason.as_deref() == Some("not-spam")).then(|| as_of(i, seq))
+    };
+    if let Some(found) = layer::pending(inv, inquiry)
+        .await?
+        .iter()
+        .rev()
+        .find_map(back)
+    {
+        return Ok(Some(found));
+    }
+    Ok(layer::taken_copies(inv, inquiry, id, "move")
+        .await?
+        .iter()
+        .rev()
+        .find_map(back))
 }
 
-/// Not spam on the confirmed view: out to inquiry, take from spam, the intent, then the
-/// withdrawal. After a stop part way, the copy already in inquiry finishes the last two.
+/// Not spam on the confirmed view: out to inquiry (known pending), take the confirm's own
+/// leftover, take the confirmed copy, the intent, then the withdrawal. After a stop part way,
+/// or when only the withdrawal is left (the message moved back, handled or not, and its example
+/// still counting), the same action finishes the rest; the view offers it as Withdraw the
+/// example then.
 async fn confirmed_not_spam(inv: &Invocation<'_>, mount: &Mount, id: &str) -> Result<String> {
     let layers = &mount.layers;
     let all = copies(inv, &layers.spam, id).await?;
     let about = match all.iter().find(|i| is_confirmed(i)) {
         Some(confirmed) => {
-            out_once(
+            out_pending(
                 inv,
                 &layers.inquiry,
                 &layer::copy(&layers.inquiry, confirmed, "not-spam"),
             )
             .await?;
-            layer::take(inv, &layers.spam, &confirmed.subject).await?;
-            // An unconfirmed copy left by a confirm that stopped part way is the same message.
-            for leftover in all.iter().filter(|i| !is_confirmed(i)) {
-                match layer::take(inv, &layers.spam, &leftover.subject).await {
-                    Ok(_) | Err(Error::Conflict(_)) => {}
-                    Err(e) => return Err(e),
-                }
+            if let Some(left) = leftover(&layers.spam, &all, confirmed) {
+                take_if_there(inv, &layers.spam, left).await?;
             }
+            layer::take(inv, &layers.spam, &confirmed.subject).await?;
             confirmed.clone()
         }
         None => {
@@ -409,14 +537,7 @@ async fn confirmed_not_spam(inv: &Invocation<'_>, mount: &Mount, id: &str) -> Re
                 )));
             }
             // Moved back already: finish when its example still counts.
-            let back = layer::pending(inv, &layers.inquiry)
-                .await?
-                .into_iter()
-                .find_map(|i| {
-                    let seq = layer::copied_from(&i.subject, &layers.inquiry, id, "move")?;
-                    (i.id == id && i.reason.as_deref() == Some("not-spam")).then(|| as_of(&i, seq))
-                });
-            match back {
+            match moved_back(inv, &layers.inquiry, id).await? {
                 Some(back) if example::is_kept(inv, &layers.examples, id).await? => back,
                 _ => return Err(layer::absent(inv, &layers.spam, id).await),
             }
@@ -428,30 +549,21 @@ async fn confirmed_not_spam(inv: &Invocation<'_>, mount: &Mount, id: &str) -> Re
         &train_tuple(mount, "train-ham", &about),
     )
     .await?;
-    if !example::is_kept(inv, &layers.examples, id).await? {
-        return Ok(format!(
-            "Moved inquiry {id} from confirmed spam to your inquiries; it had no example to \
-             withdraw."
-        ));
-    }
-    // The host refuses a withdrawal until its copy of the example shapes has the class: the
-    // move and the intent stand, and the answer says what is left.
-    if layer::say(inv, &layers.examples, &layer::withdrawal(id))
-        .await
-        .is_err()
-    {
-        return Ok(not_withdrawn(id));
-    }
-    Ok(format!(
-        "Moved inquiry {id} from confirmed spam to your inquiries and withdrew its example."
+    let outcome = withdraw(inv, mount, id).await?;
+    Ok(withdrawn_words(
+        id,
+        &format!("Moved inquiry {id} from confirmed spam to your inquiries"),
+        outcome,
     ))
 }
 
-/// Remove on the confirmed view: every pending copy of the message taken from spam.
+/// Remove on the confirmed view: the confirm's own leftover first, then the confirmed copy. A
+/// stop between the two leaves the confirmed copy on the confirmed view, where Remove again
+/// finishes; no state is left where only an unconfirmed copy stands for a Remove.
 async fn confirmed_remove(inv: &Invocation<'_>, mount: &Mount, id: &str) -> Result<String> {
     let spam = &mount.layers.spam;
     let all = copies(inv, spam, id).await?;
-    if !all.iter().any(is_confirmed) {
+    let Some(confirmed) = all.iter().find(|i| is_confirmed(i)) else {
         return Err(if all.is_empty() {
             layer::absent(inv, spam, id).await
         } else {
@@ -459,21 +571,16 @@ async fn confirmed_remove(inv: &Invocation<'_>, mount: &Mount, id: &str) -> Resu
                 "inquiry {id} is not confirmed spam: Remove on the spam page takes it"
             ))
         });
+    };
+    if let Some(left) = leftover(spam, &all, confirmed) {
+        take_if_there(inv, spam, left).await?;
     }
-    // The confirmed copy first: a stop after it leaves nothing on the confirmed view to act on
-    // but the example, and a leftover is taken on the next try of any confirmed action.
-    let mut ordered: Vec<&Inquiry> = all.iter().filter(|i| is_confirmed(i)).collect();
-    ordered.extend(all.iter().filter(|i| !is_confirmed(i)));
-    for (n, copy) in ordered.into_iter().enumerate() {
-        match layer::take(inv, spam, &copy.subject).await {
-            Ok(_) => {}
-            Err(Error::Conflict(_)) if n > 0 => {}
-            Err(e) => return Err(e),
-        }
-    }
+    layer::take(inv, spam, &confirmed.subject).await?;
     Ok(format!(
-        "Removed the message of inquiry {id} from spam: its sender's name and reply address \
-         are gone. Its example is still kept as confirmed spam."
+        "Took the message of inquiry {id} out of spam, so no page shows its sender's name or \
+         reply address. The layer host still keeps a receipt of what was taken, name and \
+         address included, until the spam layer's retain setting expires it, and forever when \
+         the layer has none. Its example is still kept as confirmed spam."
     ))
 }
 
@@ -508,7 +615,13 @@ impl Endpoint for ActionEndpoint {
                 .await?;
                 layer::take(inv, &layers.spam, &old.subject).await?;
                 train(inv, mount, "train-ham", &old).await?;
-                format!("Moved inquiry {id} from spam to your inquiries.")
+                // A Confirm as spam that stopped after its example leaves one counting.
+                let outcome = withdraw(inv, mount, id).await?;
+                withdrawn_words(
+                    id,
+                    &format!("Moved inquiry {id} from spam to your inquiries"),
+                    outcome,
+                )
             }
             Action::ConfirmSpam => confirm_spam(inv, mount, id).await?,
             Action::FlagSpam => {
@@ -532,7 +645,13 @@ impl Endpoint for ActionEndpoint {
             Action::HeldNotSpam => {
                 let old = moved(inv, &layers.holding, &layers.inquiry, "not-spam", id).await?;
                 train(inv, mount, "train-ham", &old).await?;
-                format!("Moved inquiry {id} from not yet judged to your inquiries.")
+                // A Spam on it that stopped after its example leaves one counting.
+                let outcome = withdraw(inv, mount, id).await?;
+                withdrawn_words(
+                    id,
+                    &format!("Moved inquiry {id} from not yet judged to your inquiries"),
+                    outcome,
+                )
             }
             Action::HeldSpam => {
                 let old = pending(inv, &layers.holding, id).await?;

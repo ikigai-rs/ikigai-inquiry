@@ -326,7 +326,7 @@ fn the_confirmed_view_lists_what_was_confirmed_newest_first() {
         first.contains("<h2 id=\"confirmed-s1\">Invented first offer.</h2>"),
         "{first}"
     );
-    assert!(first.contains("Site: shop.example."), "{first}");
+    assert!(first.contains("Site: <bdi>shop.example</bdi>."), "{first}");
     assert!(
         first.contains("Confirmed as spam <time datetime=\"20"),
         "{first}"
@@ -376,11 +376,11 @@ fn a_kept_message_is_one_row_with_the_copys_fields() {
     assert_eq!(rows(&html), 1, "{html}");
     let kept = row(&html, "s1");
     assert!(
-        kept.contains("<p>Name given: Invented Name. Reply address: s1@visitor.example.</p>"),
+        kept.contains("<p>Name given: <bdi>Invented Name</bdi>. Reply address: <bdi>s1@visitor.example</bdi>.</p>"),
         "{kept}"
     );
     assert!(
-        kept.contains("Site: shop.example."),
+        kept.contains("Site: <bdi>shop.example</bdi>."),
         "the copy's site: {kept}"
     );
     for action in ["confirmed-not-spam", "confirmed-remove", "block"] {
@@ -400,7 +400,7 @@ fn a_message_without_a_name_says_none_given() {
     arrive_named(&f, "inquiry-spam-b", "s1", "Invented spam.", None);
     act(&f, &person(BRIAN), "confirm-spam", "s1").unwrap();
     let html = view(&f);
-    assert!(row(&html, "s1").contains("Name given: none given."));
+    assert!(row(&html, "s1").contains("Name given: <bdi>none given</bdi>."));
 }
 
 #[test]
@@ -641,7 +641,8 @@ fn a_stop_after_the_take_is_finished_by_a_retry() {
     let html = view(&f);
     let moved = row(&html, "s1");
     assert!(moved.contains("moved back to your inquiries"), "{moved}");
-    assert!(!moved.contains("<form"), "{moved}");
+    assert!(!moved.contains(">Not spam</button>"), "{moved}");
+    assert!(moved.contains(">Withdraw the example</button>"), "{moved}");
     // Posting it again finishes the intent and the withdrawal.
     act(&f, &person(BRIAN), "confirmed-not-spam", "s1").unwrap();
     assert_moved_back(&f);
@@ -693,7 +694,7 @@ fn a_withdrawal_is_a_new_entry_and_a_later_confirm_counts_again() {
     assert_eq!(of_type(&entries, "SpamExample").len(), 2);
     let html = view(&f);
     assert_eq!(rows(&html), 1, "{html}");
-    assert!(row(&html, "s1").contains("Reply address: s1@visitor.example."));
+    assert!(row(&html, "s1").contains("Reply address: <bdi>s1@visitor.example</bdi>."));
 }
 
 #[test]
@@ -735,10 +736,10 @@ fn a_host_with_the_old_shapes_refuses_the_withdrawal_and_the_move_stands() {
     let said = act(&f, &person(BRIAN), "confirmed-not-spam", "s1").unwrap();
     assert_eq!(
         said,
-        "Moved inquiry s1 from confirmed spam to your inquiries and asked to train it as not \
-         spam, but its example could not be withdrawn: the examples layer refused it. The \
-         example still counts as confirmed spam. Once the layer host has this version's \
-         example shapes, Not spam on inquiry s1 again withdraws it."
+        "Moved inquiry s1 from confirmed spam to your inquiries, but its example could not be \
+         withdrawn: the examples layer refused it, because its host does not have this \
+         version's example shapes yet. The example still counts as confirmed spam. Withdraw \
+         the example, on the confirmed spam page in the row of inquiry s1, finishes it."
     );
     assert!(pending(&f, "inquiry-spam-b").is_empty());
     assert_eq!(pending(&f, "inquiry-b").len(), 1);
@@ -754,8 +755,9 @@ fn a_host_with_the_old_shapes_refuses_the_withdrawal_and_the_move_stands() {
         ),
         "{moved}"
     );
-    assert!(!moved.contains("confirmed-not-spam"), "{moved}");
-    assert!(!moved.contains("<form"), "{moved}");
+    // Withdraw the example finishes it, once the host has the shapes; no second Not spam.
+    assert!(!moved.contains(">Not spam</button>"), "{moved}");
+    assert!(moved.contains(">Withdraw the example</button>"), "{moved}");
 }
 
 // --- 12: Remove -----------------------------------------------------------------------------
@@ -765,8 +767,10 @@ fn remove_forgets_the_name_and_address_and_keeps_the_example() {
     let f = confirmed_s1("remove");
     assert_eq!(
         act(&f, &person(BRIAN), "confirmed-remove", "s1").unwrap(),
-        "Removed the message of inquiry s1 from spam: its sender's name and reply address are \
-         gone. Its example is still kept as confirmed spam."
+        "Took the message of inquiry s1 out of spam, so no page shows its sender's name or \
+         reply address. The layer host still keeps a receipt of what was taken, name and \
+         address included, until the spam layer's retain setting expires it, and forever when \
+         the layer has none. Its example is still kept as confirmed spam."
     );
     assert!(pending(&f, "inquiry-spam-b").is_empty());
     assert!(pending(&f, "inquiry-b").is_empty());
@@ -822,11 +826,264 @@ fn an_example_confirmed_before_this_change_shows_its_text_only() {
     let html = view(&f);
     let old = row(&html, "o1");
     assert!(old.contains("<h2 id=\"confirmed-o1\">Invented spam confirmed long ago.</h2>"));
-    assert!(old.contains("Site: old.example."), "{old}");
+    assert!(old.contains("Site: <bdi>old.example</bdi>."), "{old}");
     assert!(
         old.contains("<p>No reply address was kept: only the text of the example is.</p>"),
         "{old}"
     );
     assert!(!old.contains("Not spam"), "{old}");
     assert!(!old.contains("<form"), "{old}");
+}
+
+// --- Rework of PR 22: a stop, then a DIFFERENT action -------------------------------------
+
+/// Point 1: a used name is not a pending copy. Confirm, a Not spam that stops before its take,
+/// the moved copy flagged back to spam, then Not spam on the confirmed view again: the message
+/// is kept somewhere, and the answer says where.
+#[test]
+fn a_used_name_whose_copy_was_taken_is_never_the_last_copy() {
+    let f = confirmed_s1("rework-1");
+    let stopped = act(
+        &f,
+        &without("urn:cap:layer:take:inquiry-spam-b"),
+        "confirmed-not-spam",
+        "s1",
+    );
+    assert!(matches!(stopped, Err(Error::Denied(_))), "{stopped:?}");
+    act(&f, &person(BRIAN), "flag-spam", "s1").unwrap();
+    let said = act(&f, &person(BRIAN), "confirmed-not-spam", "s1").unwrap();
+    let back = pending(&f, "inquiry-b");
+    let spam = pending(&f, "inquiry-spam-b");
+    assert!(
+        !(back.is_empty() && spam.is_empty()),
+        "the message is lost; the answer was: {said}"
+    );
+    assert_eq!(back.len(), 1, "moved back, as the answer says: {said}");
+    assert_eq!(back[0]["replyTo"], "s1@visitor.example");
+    // The copy a person flagged is not the confirm's leftover (point 2): it stays.
+    assert_eq!(spam_ids(&f), [("s1".into(), "flagged".into())]);
+}
+
+fn take_by_hand(f: &Fixture, layer: &str, reason: &str) {
+    let subject = pending(f, layer)
+        .into_iter()
+        .find(|n| n["reason"] == reason)
+        .unwrap()["@id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    issue(
+        &f.kernel,
+        &person(BRIAN),
+        Verb::Delete,
+        &format!("urn:layer:{layer}:tuples"),
+        &[("tuple", &subject)],
+    )
+    .unwrap();
+}
+
+fn live(f: &Fixture) -> bool {
+    let entries = examples(f);
+    entries.last().is_some_and(|e| e["@type"] == "SpamExample")
+}
+
+/// Point 2: Remove takes the confirm's own leftover, never a copy a person flagged since.
+#[test]
+fn only_the_confirms_own_leftover_is_taken() {
+    let f = confirmed_s1("rework-2");
+    let stopped = act(
+        &f,
+        &without("urn:cap:layer:take:inquiry-spam-b"),
+        "confirmed-not-spam",
+        "s1",
+    );
+    assert!(stopped.is_err());
+    act(&f, &person(BRIAN), "flag-spam", "s1").unwrap();
+    act(&f, &person(BRIAN), "confirmed-remove", "s1").unwrap();
+    assert_eq!(spam_ids(&f), [("s1".into(), "flagged".into())]);
+}
+
+/// Point 3: a Remove that stopped between its two takes leaves the confirmed copy (the leftover
+/// goes first), and a DIFFERENT action then loses nothing; Remove again finishes.
+#[test]
+fn a_remove_stopped_between_its_takes_is_finishable() {
+    let f = fixture("rework-3", |m| m);
+    spam(&f, "s1", "Invented spam.");
+    let _ = act(
+        &f,
+        &without("urn:cap:layer:take:inquiry-spam-b"),
+        "confirm-spam",
+        "s1",
+    );
+    // Remove's first take, the leftover; then it stops.
+    take_by_hand(&f, "inquiry-spam-b", "score");
+    assert_eq!(spam_ids(&f), [("s1".into(), "confirmed".into())]);
+    assert_eq!(rows(&view(&f)), 1);
+    // A different action: Confirm as spam finishes the confirm and keeps the message.
+    act(&f, &person(BRIAN), "confirm-spam", "s1").unwrap();
+    assert_eq!(spam_ids(&f), [("s1".into(), "confirmed".into())]);
+    act(&f, &person(BRIAN), "confirmed-remove", "s1").unwrap();
+    assert!(pending(&f, "inquiry-spam-b").is_empty());
+
+    // The state the old order left (confirmed copy taken, leftover pending): Confirm as spam
+    // keeps the message under a new name and says so truly.
+    let f = fixture("rework-3-old-order", |m| m);
+    spam(&f, "s2", "Invented spam.");
+    let _ = act(
+        &f,
+        &without("urn:cap:layer:take:inquiry-spam-b"),
+        "confirm-spam",
+        "s2",
+    );
+    take_by_hand(&f, "inquiry-spam-b", "confirmed");
+    act(&f, &person(BRIAN), "confirm-spam", "s2").unwrap();
+    let kept = pending(&f, "inquiry-spam-b");
+    assert_eq!(kept.len(), 1, "never the last copy");
+    assert_eq!(kept[0]["reason"], "confirmed");
+    assert!(kept[0]["@id"]
+        .as_str()
+        .unwrap()
+        .ends_with(":confirmed:1:r1"));
+    assert_eq!(rows(&view(&f)), 1);
+}
+
+/// Point 5: a withdrawal that did not happen stays finishable after the inquiry is handled, by
+/// Withdraw the example, and the words name the real cause.
+#[test]
+fn a_withdrawal_left_undone_is_finishable_after_the_inquiry_is_handled() {
+    let f = confirmed_s1("rework-5");
+    let said = act(
+        &f,
+        &without("urn:cap:layer:say:inquiry-example-b"),
+        "confirmed-not-spam",
+        "s1",
+    )
+    .unwrap();
+    assert!(
+        said.contains("you may not write to the examples layer"),
+        "{said}"
+    );
+    assert!(!said.contains("refused"), "{said}");
+    // A different action: the moved inquiry is marked handled.
+    act(&f, &person(BRIAN), "respond", "s1").unwrap();
+    assert!(pending(&f, "inquiry-b").is_empty());
+    let html = view(&f);
+    let moved = row(&html, "s1");
+    assert!(moved.contains("moved back to your inquiries"), "{moved}");
+    assert!(moved.contains(">Withdraw the example</button>"), "{moved}");
+    assert!(!moved.contains(">Not spam</button>"), "{moved}");
+    assert_eq!(
+        act(&f, &person(BRIAN), "confirmed-not-spam", "s1").unwrap(),
+        "Moved inquiry s1 from confirmed spam to your inquiries and withdrew its example."
+    );
+    assert!(!live(&f));
+    assert_eq!(rows(&view(&f)), 0);
+    assert_eq!(
+        intents(&f)
+            .iter()
+            .filter(|i| i["intent"] == "train-ham")
+            .count(),
+        1
+    );
+}
+
+/// Point 6: Not spam on the spam page, or on a held inquiry, withdraws an example a stopped
+/// confirm left counting.
+#[test]
+fn not_spam_elsewhere_withdraws_a_live_example() {
+    let f = fixture("rework-6", |m| m);
+    spam(&f, "s1", "Invented, not spam.");
+    let stopped = act(
+        &f,
+        &without("urn:cap:layer:out:inquiry-spam-b"),
+        "confirm-spam",
+        "s1",
+    );
+    assert!(stopped.is_err());
+    assert!(live(&f));
+    let said = act(&f, &person(BRIAN), "not-spam", "s1").unwrap();
+    assert_eq!(
+        said,
+        "Moved inquiry s1 from spam to your inquiries and withdrew its example."
+    );
+    assert!(!live(&f));
+
+    let f = fixture("rework-6-held", |m| m);
+    arrive(
+        &f,
+        "inquiry-hold-b",
+        Arrival {
+            id: "h1",
+            site: "a.example",
+            text: "Invented.",
+            reply_to: Some("h1@visitor.example"),
+            reason: "score",
+            received: "2026-12-20T09:00:00.000Z",
+        },
+    );
+    let stopped = act(
+        &f,
+        &without("urn:cap:layer:out:inquiry-spam-b"),
+        "held-spam",
+        "h1",
+    );
+    assert!(stopped.is_err());
+    assert!(live(&f));
+    let said = act(&f, &person(BRIAN), "held-not-spam", "h1").unwrap();
+    assert!(said.ends_with("and withdrew its example."), "{said}");
+    assert!(!live(&f));
+}
+
+/// Point 7: a confirmed copy with no example counting is listed, with its actions.
+#[test]
+fn a_confirmed_copy_without_a_live_example_is_listed() {
+    let f = confirmed_s1("rework-7");
+    issue(
+        &f.kernel,
+        &person(BRIAN),
+        Verb::Sink,
+        "urn:layer:inquiry-example-b:say",
+        &[(
+            "content",
+            &json!({
+                "@id": "urn:layer:new",
+                "@type": format!("{INQ}ExampleWithdrawal"),
+                format!("{INQ}inquiry"): "s1",
+            })
+            .to_string(),
+        )],
+    )
+    .unwrap();
+    let html = view(&f);
+    let only = row(&html, "s1");
+    assert!(only.contains("no example of it counts"), "{only}");
+    for label in ["Not spam", "Remove", "Block sender"] {
+        assert!(only.contains(&format!(">{label}</button>")), "{only}");
+    }
+    act(&f, &person(BRIAN), "confirmed-not-spam", "s1").unwrap();
+    assert_eq!(pending(&f, "inquiry-b").len(), 1);
+    assert!(!view(&f).contains("<article"));
+}
+
+/// Point 8: a name or address with direction controls cannot reorder the sentence around it.
+#[test]
+fn visitor_text_inside_a_sentence_is_isolated() {
+    let f = fixture("rework-8", |m| m);
+    arrive_named(
+        &f,
+        "inquiry-spam-b",
+        "s1",
+        "Invented.",
+        Some("Eve\u{202E}lin"),
+    );
+    act(&f, &person(BRIAN), "confirm-spam", "s1").unwrap();
+    let html = view(&f);
+    let only = row(&html, "s1");
+    assert!(
+        only.contains(
+            "Name given: <bdi>Eve\u{202E}lin</bdi>. Reply address: <bdi>s1@visitor.example</bdi>."
+        ),
+        "{only}"
+    );
+    assert!(only.contains("Site: <bdi>shop.example</bdi>."), "{only}");
 }

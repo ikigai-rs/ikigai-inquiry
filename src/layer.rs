@@ -400,6 +400,48 @@ pub async fn holds(inv: &Invocation<'_>, layer: &str, subject: &str) -> Result<b
     Ok(false)
 }
 
+/// Whether `subject` is pending in `layer` now. A used name says only that a tuple was written
+/// under it once: it may have been taken since.
+pub async fn is_pending(inv: &Invocation<'_>, layer: &str, subject: &str) -> Result<bool> {
+    match inv
+        .issue(request(
+            Verb::Source,
+            tuples(layer)?,
+            &[("tuple", subject), ("state", "pending")],
+        ))
+        .await
+    {
+        Ok(_) => Ok(true),
+        Err(Error::NotFound(_)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// The copies of inquiry `id` taken from `layer` that `kind` (`move` or `confirmed`) made, as
+/// their receipts keep them, oldest take first.
+pub async fn taken_copies(
+    inv: &Invocation<'_>,
+    layer: &str,
+    id: &str,
+    kind: &str,
+) -> Result<Vec<Inquiry>> {
+    let mut all = Vec::new();
+    for taken in receipts(inv, layer).await? {
+        if copied_from(&taken.subject, layer, id, kind).is_none() {
+            continue;
+        }
+        let graph = receipt(inv, &taken.receipt).await?;
+        if let Some(copy) = graph
+            .iter()
+            .filter_map(inquiry)
+            .find(|i| i.subject == taken.subject)
+        {
+            all.push(copy);
+        }
+    }
+    Ok(all)
+}
+
 /// Every entry of the channel `layer`, as JSON-LD nodes, paged.
 pub async fn entries(inv: &Invocation<'_>, layer: &str) -> Result<Vec<Value>> {
     let target = iri(&format!("urn:layer:{layer}:entries"))?;
@@ -580,11 +622,24 @@ pub fn confirmed_copy(layer: &str, from: &Inquiry) -> Value {
 
 /// The place in the feed of the tuple a copy named `subject` was made from, when `subject` is
 /// a copy of inquiry `id` in `layer` made by `kind` (`move` or `confirmed`).
+/// A copy written again under [`again`]'s name answers the same.
 pub fn copied_from(subject: &str, layer: &str, id: &str, kind: &str) -> Option<u64> {
-    subject
-        .strip_prefix(&format!("urn:layer:{layer}:inquiry:id:{id}:{kind}:"))?
-        .parse()
-        .ok()
+    let rest = subject.strip_prefix(&format!("urn:layer:{layer}:inquiry:id:{id}:{kind}:"))?;
+    let (seq, again) = match rest.split_once(':') {
+        Some((seq, again)) => (seq, Some(again)),
+        None => (rest, None),
+    };
+    if let Some(again) = again {
+        again.strip_prefix('r')?.parse::<u32>().ok()?;
+    }
+    seq.parse().ok()
+}
+
+/// The `n`th name for a copy whose first name, `subject`, was used and its tuple taken since:
+/// `{subject}:r{n}`. Still fixed by the copy it came from, so a retry finds the same names in
+/// the same order.
+pub fn again(subject: &str, n: u32) -> String {
+    format!("{subject}:r{n}")
 }
 
 /// A withdrawal for the examples channel: the inquiry whose examples no longer count, and

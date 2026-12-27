@@ -247,6 +247,11 @@ pub fn space(mount: Mount) -> EndpointSpace {
                 view::CONFIRMED_ROW_MOVED_TEMPLATE,
                 "inquiry-confirmed-row-moved",
             ),
+            (
+                view::CONFIRMED_ROW_UNCOUNTED,
+                view::CONFIRMED_ROW_UNCOUNTED_TEMPLATE,
+                "inquiry-confirmed-row-uncounted",
+            ),
         ] {
             space = space.bind(
                 Exact::new(rendered),

@@ -49,12 +49,26 @@ of the spam layer the view already makes, so a grant that showed the spam view s
   as it already did for Not spam and Move to spam; it falls back to the intent's text once the
   copy is removed.
 - `Action::ALL` is now `[Action; 11]` and `View::ALL` `[View; 3]`.
+- No action takes the last pending copy of a message unless a person asked to remove it: a move
+  reads its new copy back as pending before it takes the old (the host answers a replayed write
+  the same even when its tuple was taken since), and writes the copy again under `…:r{n}` when
+  the name was used and taken. Not spam and Remove on the confirmed page take only the stopped
+  confirm's own leftover, first. Not spam on the spam page and `held-not-spam` withdraw an
+  example that still counts. A moved message whose example still counts keeps its row, handled
+  or not, with "Withdraw the example"; a confirmed copy with no example counting is listed with
+  its actions. Names, addresses and sites inside a sentence are wrapped in `<bdi>`.
 
 Upgrade, for this part:
 
 - **Retention.** A confirmed spam's sender name and reply address now stay in the spam layer
   until a person removes them (Remove, or Not spam, on the confirmed page). Nothing removes them
-  by age. Say so to whoever the deployment answers to before upgrading.
+  by age. Remove does not erase them: the layer host keeps a receipt of every taken tuple, name,
+  address and text included, until the layer's `retain` expires it, and forever without
+  `retain`. Set `retain` on the spam and inquiry layers to erase them. Say so to whoever the
+  deployment answers to before upgrading.
+- **A host that names its views** must add `View::Confirmed` and route the two new actions,
+  `confirmed-not-spam` and `confirmed-remove`. Otherwise confirmed messages are kept, names and
+  addresses included, with no page showing them.
 - **Deploy with it:** `layers/example.shapes.ttl` (the withdrawal shape),
   `layers/inquiry.context.jsonld` (the `ExampleWithdrawal` term), `layers/inquiry.shapes.ttl`
   (comments only) and the vocabulary at `/ns/inquiry` (`src/vocabulary.ttl`). Until the host has

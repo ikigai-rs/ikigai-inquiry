@@ -43,6 +43,10 @@ pub(crate) const CONFIRMED_ROW_MOVED: &str =
     "urn:iki:inquiry:template:name:confirmed-row-moved-rendered";
 pub(crate) const CONFIRMED_ROW_MOVED_TEMPLATE: &str =
     "urn:iki:inquiry:template:name:confirmed-row-moved";
+pub(crate) const CONFIRMED_ROW_UNCOUNTED: &str =
+    "urn:iki:inquiry:template:name:confirmed-row-uncounted-rendered";
+pub(crate) const CONFIRMED_ROW_UNCOUNTED_TEMPLATE: &str =
+    "urn:iki:inquiry:template:name:confirmed-row-uncounted";
 /// The most rows one page of the confirmed view shows.
 pub const CONFIRMED_PAGE: usize = 50;
 pub(crate) const SPAM_DAY: &str = "urn:iki:inquiry:template:name:spam-day-rendered";
@@ -74,7 +78,7 @@ pub(crate) fn templates(mount: &Mount) -> Vec<(&'static str, &'static str, Strin
         "<li><article aria-labelledby=\"inquiry-$h{{{{id}}}}\">\n\
          <h3 id=\"inquiry-$h{{{{id}}}}\">$h{{{{excerpt}}}}</h3>\n\
          <p>Received <time datetime=\"$h{{{{received}}}}\">$h{{{{when}}}}</time>. \
-         Reply address: $h{{{{reply}}}}.</p>\n\
+         Reply address: <bdi>$h{{{{reply}}}}</bdi>.</p>\n\
          <details><summary>Full message</summary>\
          <p dir=\"auto\" class=\"inquiry-message\">$h{{{{text}}}}</p></details>\n\
          <p><a href=\"$h{{{{mailto}}}}\" aria-describedby=\"inquiry-$h{{{{id}}}}\">$h{{{{reply_label}}}}</a></p>\n\
@@ -94,7 +98,7 @@ pub(crate) fn templates(mount: &Mount) -> Vec<(&'static str, &'static str, Strin
         "<li><article aria-labelledby=\"held-$h{{{{id}}}}\">\n\
          <h4 id=\"held-$h{{{{id}}}}\">$h{{{{excerpt}}}}</h4>\n\
          <p>Received <time datetime=\"$h{{{{received}}}}\">$h{{{{when}}}}</time>. \
-         Reply address: $h{{{{reply}}}}.</p>\n\
+         Reply address: <bdi>$h{{{{reply}}}}</bdi>.</p>\n\
          <details><summary>Full message</summary>\
          <p dir=\"auto\" class=\"inquiry-message\">$h{{{{text}}}}</p></details>\n\
          <p><a href=\"$h{{{{mailto}}}}\" aria-describedby=\"held-$h{{{{id}}}}\">$h{{{{reply_label}}}}</a></p>\n\
@@ -121,7 +125,7 @@ pub(crate) fn templates(mount: &Mount) -> Vec<(&'static str, &'static str, Strin
     let spam_row = format!(
         "<li><article aria-labelledby=\"spam-$h{{{{id}}}}\">\n\
          <h3 id=\"spam-$h{{{{id}}}}\">$h{{{{excerpt}}}}</h3>\n\
-         <p>Site: $h{{{{site}}}}. Sent here by: $h{{{{reason}}}}. \
+         <p>Site: <bdi>$h{{{{site}}}}</bdi>. Sent here by: $h{{{{reason}}}}. \
          Received <time datetime=\"$h{{{{received}}}}\">$h{{{{when}}}}</time>.</p>\n\
          <details><summary>Full message</summary>\
          <p dir=\"auto\" class=\"inquiry-message\">$h{{{{text}}}}</p></details>\n\
@@ -149,7 +153,7 @@ pub(crate) fn templates(mount: &Mount) -> Vec<(&'static str, &'static str, Strin
         format!(
             "<li><article aria-labelledby=\"confirmed-$h{{{{id}}}}\">\n\
              <h2 id=\"confirmed-$h{{{{id}}}}\">$h{{{{excerpt}}}}</h2>\n\
-             <p>Site: $h{{{{site}}}}. Confirmed as spam \
+             <p>Site: <bdi>$h{{{{site}}}}</bdi>. Confirmed as spam \
              <time datetime=\"$h{{{{confirmed}}}}\">$h{{{{when}}}}</time>.</p>\n\
              <p>{kept}</p>\n\
              <details><summary>Full message</summary>\
@@ -158,7 +162,7 @@ pub(crate) fn templates(mount: &Mount) -> Vec<(&'static str, &'static str, Strin
         )
     };
     let confirmed_kept = confirmed_row(
-        "Name given: $h{{name}}. Reply address: $h{{reply}}.",
+        "Name given: <bdi>$h{{name}}</bdi>. Reply address: <bdi>$h{{reply}}</bdi>.",
         &[
             form(Action::ConfirmedNotSpam, "Not spam", "confirmed"),
             form(Action::ConfirmedRemove, "Remove", "confirmed"),
@@ -171,8 +175,33 @@ pub(crate) fn templates(mount: &Mount) -> Vec<(&'static str, &'static str, Strin
     );
     let confirmed_moved = confirmed_row(
         "Marked not spam and moved back to your inquiries, but its example could not be \
-         withdrawn, so it still counts as confirmed spam.",
-        &[],
+         withdrawn, so it still counts as confirmed spam. Withdraw the example stops it \
+         counting and leaves the message where it is.",
+        &[form(
+            Action::ConfirmedNotSpam,
+            "Withdraw the example",
+            "confirmed",
+        )],
+    );
+    // Point 7 of the rework: a confirmed copy kept in spam whose example does not count (it was
+    // withdrawn, or never saved). It has no confirmed time of its own, so it says when it came.
+    let confirmed_uncounted = format!(
+        "<li><article aria-labelledby=\"confirmed-$h{{{{id}}}}\">\n\
+         <h2 id=\"confirmed-$h{{{{id}}}}\">$h{{{{excerpt}}}}</h2>\n\
+         <p>Site: <bdi>$h{{{{site}}}}</bdi>. Received \
+         <time datetime=\"$h{{{{received}}}}\">$h{{{{when}}}}</time>. Kept in spam as \
+         confirmed, but no example of it counts as confirmed spam.</p>\n\
+         <p>Name given: <bdi>$h{{{{name}}}}</bdi>. Reply address: <bdi>$h{{{{reply}}}}</bdi>.</p>\n\
+         <details><summary>Full message</summary>\
+         <p dir=\"auto\" class=\"inquiry-message\">$h{{{{text}}}}</p></details>\n\
+         <div role=\"group\" aria-label=\"Actions\">\n{}\n</div>\n\
+         </article></li>\n",
+        [
+            form(Action::ConfirmedNotSpam, "Not spam", "confirmed"),
+            form(Action::ConfirmedRemove, "Remove", "confirmed"),
+            form(Action::Block, "Block sender", "confirmed"),
+        ]
+        .join("\n"),
     );
     // A link to a day with spam waiting, at the mount's spam view path (relative when it has
     // none), as the previous and next links are; the day being shown is the current page.
@@ -222,6 +251,11 @@ pub(crate) fn templates(mount: &Mount) -> Vec<(&'static str, &'static str, Strin
             CONFIRMED_ROW_MOVED_TEMPLATE,
             "inquiry-ui-confirmed-row-moved",
             confirmed_moved,
+        ),
+        (
+            CONFIRMED_ROW_UNCOUNTED_TEMPLATE,
+            "inquiry-ui-confirmed-row-uncounted",
+            confirmed_uncounted,
         ),
         (
             "urn:iki:inquiry:template:name:count-row",
@@ -844,14 +878,16 @@ fn page_links(path: Option<&str>, seqs: &[u64], start: usize, end: usize) -> Str
     format!("<nav aria-label=\"Pages\">\n<ul>\n{links}</ul>\n</nav>\n")
 }
 
-/// `inquiry`'s copy in `inquiry_layer` that Not spam on the confirmed view moved there, if it is
-/// pending: how a row tells a message moved back from one removed.
-fn moved_back<'a>(moved: &'a [Inquiry], inquiry_layer: &str, id: &str) -> Option<&'a Inquiry> {
-    moved.iter().find(|i| {
+/// Whether a Not spam moved `id` back to `inquiry_layer`: its copy there is pending, or was
+/// taken since (marked handled). How a row tells a message moved back from one removed.
+fn moved_back(moved: &[Inquiry], handled: &[layer::Taken], inquiry_layer: &str, id: &str) -> bool {
+    moved.iter().any(|i| {
         i.id == id
             && i.reason.as_deref() == Some("not-spam")
             && layer::copied_from(&i.subject, inquiry_layer, id, "move").is_some()
-    })
+    }) || handled
+        .iter()
+        .any(|t| layer::copied_from(&t.subject, inquiry_layer, id, "move").is_some())
 }
 
 fn or_none(given: Option<&str>) -> String {
@@ -881,8 +917,55 @@ impl Endpoint for ConfirmedView {
             self.0.spam_view_path.as_deref(),
             "Spam waiting, by day",
         );
+        let spam: Vec<Inquiry> = layer::pending(inv, &layers.spam)
+            .await?
+            .into_iter()
+            .filter(is_confirmed)
+            .collect();
+        // A confirmed copy kept in spam with no example counting (withdrawn, or never saved):
+        // listed on every page with its actions, newest first, one row per inquiry.
+        let mut uncounted: Vec<&Inquiry> = Vec::new();
+        for copy in spam.iter().rev() {
+            if !all.iter().any(|e| e.inquiry == copy.id)
+                && !uncounted.iter().any(|u| u.id == copy.id)
+            {
+                uncounted.push(copy);
+            }
+        }
+        if !uncounted.is_empty() {
+            body.push_str(&format!(
+                "<p>{} kept in spam as confirmed, with no example counting:</p>\n<ol>\n",
+                plural(uncounted.len(), "inquiry", "inquiries"),
+            ));
+            for copy in uncounted.iter().take(CONFIRMED_PAGE) {
+                let fields = [
+                    ("id", copy.id.clone()),
+                    ("excerpt", excerpt(copy)),
+                    ("text", copy.text.clone()),
+                    ("site", copy.site.clone()),
+                    ("received", copy.received.clone()),
+                    ("when", text::when(&copy.received)),
+                    ("name", or_none(copy.name.as_deref())),
+                    ("reply", or_none(copy.reply_to.as_deref())),
+                ];
+                let args: Vec<(&str, &str)> =
+                    fields.iter().map(|(n, v)| (*n, v.as_str())).collect();
+                body.push_str(&fill(inv, CONFIRMED_ROW_UNCOUNTED, &args).await?);
+            }
+            body.push_str("</ol>\n");
+            if uncounted.len() > CONFIRMED_PAGE {
+                body.push_str(&format!(
+                    "<p>{} more are not shown; Not spam or Remove on those shown lists them.</p>\n",
+                    uncounted.len() - CONFIRMED_PAGE
+                ));
+            }
+        }
         if all.is_empty() {
-            body.push_str("<p>Nothing is confirmed as spam.</p>\n");
+            body.push_str(if uncounted.is_empty() {
+                "<p>Nothing is confirmed as spam.</p>\n"
+            } else {
+                "<p>No example counts as confirmed spam.</p>\n"
+            });
             return Ok(page("Confirmed spam", &body));
         }
         if shown.is_empty() {
@@ -900,17 +983,15 @@ impl Endpoint for ConfirmedView {
         let links = page_links(self.0.confirmed_view_path.as_deref(), &seqs, start, end);
         body.push_str(&links);
         if !shown.is_empty() {
-            let spam: Vec<Inquiry> = layer::pending(inv, &layers.spam)
-                .await?
-                .into_iter()
-                .filter(is_confirmed)
-                .collect();
             let kept = |id: &str| spam.iter().rev().find(|i| i.id == id);
             // The inquiry layer is read only when a row has no kept message.
-            let moved = if shown.iter().all(|e| kept(&e.inquiry).is_some()) {
-                Vec::new()
+            let (moved, handled) = if shown.iter().all(|e| kept(&e.inquiry).is_some()) {
+                (Vec::new(), Vec::new())
             } else {
-                layer::pending(inv, &layers.inquiry).await?
+                (
+                    layer::pending(inv, &layers.inquiry).await?,
+                    layer::receipts(inv, &layers.inquiry).await?,
+                )
             };
             body.push_str("<ol>\n");
             for example in shown {
@@ -951,7 +1032,7 @@ impl Endpoint for ConfirmedView {
                         let args: Vec<(&str, &str)> =
                             fields.iter().map(|(n, v)| (*n, v.as_str())).collect();
                         let template =
-                            if moved_back(&moved, &layers.inquiry, &example.inquiry).is_some() {
+                            if moved_back(&moved, &handled, &layers.inquiry, &example.inquiry) {
                                 CONFIRMED_ROW_MOVED
                             } else {
                                 CONFIRMED_ROW_EXAMPLE
