@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.5.0
+
+**Breaking for a host.** Confirm as spam now keeps the whole message, so a host must serve the
+new confirmed view and route its two actions before it upgrades: see "Upgrade, for this part"
+below. The template `spam-row-confirmed` is gone, and `Action::ALL` and `View::ALL` are longer
+arrays.
+
 - The spam view lists every UTC day with spam waiting, newest first, under the previous and
   next links: each day a link with its count in words ("2026-12-23: 6 waiting"), at
   `Mount::spam_view_path` like the day links, the day shown marked `aria-current="page"`. The
