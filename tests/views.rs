@@ -28,71 +28,6 @@ fn arrival<'a>(id: &'a str, site: &'a str, text: &'a str, received: &'a str) -> 
     }
 }
 
-/// Structural checks a screen reader and keyboard user depend on, on one parsed page.
-fn check_structure(html: &str) {
-    let doc = roxmltree::Document::parse_with_options(
-        html,
-        roxmltree::ParsingOptions {
-            allow_dtd: true,
-            ..Default::default()
-        },
-    )
-    .unwrap_or_else(|e| panic!("not well-formed: {e}\n{html}"));
-    let root = doc.root_element();
-    assert_eq!(
-        root.attribute("lang"),
-        Some("en"),
-        "the page names its language"
-    );
-    let all: Vec<_> = doc.descendants().filter(|n| n.is_element()).collect();
-    let named = |tag: &'static str| all.iter().filter(move |n| n.tag_name().name() == tag);
-    let title = named("title").next().expect("a title");
-    assert!(!title.text().unwrap_or_default().trim().is_empty());
-    assert_eq!(named("main").count(), 1, "one main landmark");
-    assert_eq!(named("h1").count(), 1, "one h1");
-    // Headings never skip a level.
-    let mut last = 0;
-    for n in &all {
-        if let Some(level) = n
-            .tag_name()
-            .name()
-            .strip_prefix('h')
-            .and_then(|d| d.parse::<u32>().ok())
-        {
-            assert!(level <= last + 1, "h{level} after h{last}");
-            last = level;
-        }
-    }
-    // Every id is unique, and everything that points at one finds it.
-    let mut ids = BTreeSet::new();
-    for n in &all {
-        if let Some(id) = n.attribute("id") {
-            assert!(ids.insert(id.to_string()), "duplicate id {id}");
-        }
-    }
-    for n in &all {
-        for a in ["aria-labelledby", "aria-describedby"] {
-            if let Some(target) = n.attribute(a) {
-                assert!(ids.contains(target), "{a}={target} names no element");
-            }
-        }
-    }
-    // Every control has a name in words.
-    for n in named("button").chain(named("a")) {
-        let words: String = n.descendants().filter_map(|d| d.text()).collect();
-        assert!(!words.trim().is_empty(), "a control without words");
-    }
-    for n in named("form") {
-        assert_eq!(n.attribute("method"), Some("post"));
-    }
-    for n in named("th") {
-        assert!(
-            n.attribute("scope").is_some(),
-            "a header cell with no scope"
-        );
-    }
-}
-
 #[test]
 fn visitor_text_reaches_the_page_only_escaped() {
     let f = fixture("escape", |m| m);
@@ -346,10 +281,12 @@ fn keyed_data_and_named_templates_are_bound_without_old_aliases() {
         "held-row",
         "spam-body",
         "spam-row",
-        "spam-row-confirmed",
         "count-row",
         "spam-day",
         "spam-day-current",
+        "confirmed-row",
+        "confirmed-row-example",
+        "confirmed-row-moved",
     ] {
         let iri = format!("urn:iki:inquiry:template:name:{name}");
         assert!(!view(&f, &iri, &[]).unwrap().is_empty());
@@ -360,6 +297,8 @@ fn keyed_data_and_named_templates_are_bound_without_old_aliases() {
         "urn:iki:inquiry:part:pending-section",
         "urn:iki:inquiry:data:pending:612e6578616d706c65",
         "urn:iki:inquiry:data:spam:2026-11-14:items",
+        // The confirmed row is on the confirmed view now (ledger #5296).
+        "urn:iki:inquiry:template:name:spam-row-confirmed",
     ] {
         let result = view(&f, old, &[]);
         assert!(
@@ -487,7 +426,7 @@ fn row<'p>(page: &'p str, prefix: &str, id: &str) -> &'p str {
 }
 
 #[test]
-fn held_spam_is_confirmed_spam_with_no_second_confirm() {
+fn held_spam_is_confirmed_spam_on_the_confirmed_page_not_the_spam_page() {
     let f = fixture("held-spam-view", |m| m.action_base("/hub/inquiry/"));
     arrive(
         &f,
@@ -506,21 +445,14 @@ fn held_spam_is_confirmed_spam_with_no_second_confirm() {
         &[("day", "2026-11-14")],
     )
     .unwrap();
-    let confirmed = row(&page, "spam", "h1");
+    // Confirmed spam is not waiting: not a row, not counted (ledger #5296, point 8).
+    assert!(!page.contains("spam-h1"), "{page}");
+    assert!(!page.contains("Held text"), "{page}");
+    assert!(!page.contains("a person confirmed it as spam"), "{page}");
     assert!(
-        confirmed.contains("Sent here by: a person confirmed it as spam."),
-        "{confirmed}"
+        page.contains("<p>1 arrival on 2026-11-14 still waiting"),
+        "{page}"
     );
-    assert!(!confirmed.contains("Sent here by: confirmed."));
-    assert!(confirmed.contains("<p dir=\"auto\" class=\"inquiry-message\">Held text</p>"));
-    assert!(!confirmed.contains("confirm-spam"), "{confirmed}");
-    assert!(!confirmed.contains("Confirm as spam"), "{confirmed}");
-    for action in ["not-spam", "remove", "block"] {
-        assert!(
-            confirmed.contains(&format!("action=\"/hub/inquiry/{action}\"")),
-            "{action}: {confirmed}"
-        );
-    }
     // A spam row without the marker still offers every action.
     let open = row(&page, "spam", "s1");
     assert!(
@@ -533,11 +465,19 @@ fn held_spam_is_confirmed_spam_with_no_second_confirm() {
             "{action}: {open}"
         );
     }
-    assert!(
-        page.contains("<tr><th scope=\"row\">a person confirmed it as spam</th><td>1</td></tr>")
-    );
-    // Newest first across both kinds of row.
-    assert!(page.find("id=\"spam-s1\"").unwrap() < page.find("id=\"spam-h1\"").unwrap());
+    check_structure(&page);
+    // It is on the confirmed page, with Not spam, Remove and Block sender, never a second
+    // Confirm as spam.
+    let page = view(&f, "urn:iki:inquiry:view:name:confirmed", &[]).unwrap();
+    let confirmed = row(&page, "confirmed", "h1");
+    assert!(confirmed.contains("<p dir=\"auto\" class=\"inquiry-message\">Held text</p>"));
+    assert!(!confirmed.contains("Confirm as spam"), "{confirmed}");
+    for action in ["confirmed-not-spam", "confirmed-remove", "block"] {
+        assert!(
+            confirmed.contains(&format!("action=\"/hub/inquiry/{action}\"")),
+            "{action}: {confirmed}"
+        );
+    }
     check_structure(&page);
 }
 

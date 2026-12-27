@@ -138,7 +138,10 @@ fn confirm_spam_keeps_an_embedded_example() {
         said,
         "Confirmed inquiry s1 as spam and kept it as an example."
     );
-    assert!(pending(&f, "inquiry-spam-b").is_empty());
+    // The message is kept, marked confirmed (point 7 of ledger #5296).
+    let spam = pending(&f, "inquiry-spam-b");
+    assert_eq!(ids(&spam), ["s1"]);
+    assert_eq!(spam[0]["reason"], "confirmed");
     let examples = examples(&f);
     assert_eq!(examples.len(), 1);
     assert_eq!(examples[0]["@type"], "SpamExample");
@@ -482,8 +485,15 @@ fn held_spam_lands_confirmed_and_confirm_spam_on_it_is_already_handled() {
     assert_eq!(examples(&f).len(), 1, "no second example");
     assert_eq!(intents(&f).len(), 1, "no second intent");
     assert_eq!(ids(&pending(&f, "inquiry-spam-b")), ["h1"], "still in spam");
-    // Not spam still undoes it.
-    act(&f, &person(BRIAN), "not-spam", "h1").unwrap();
+    // The spam page's Not spam and Remove are refused the same way; Not spam on the confirmed
+    // page undoes it.
+    for action in ["not-spam", "remove"] {
+        match act(&f, &person(BRIAN), action, "h1").unwrap_err() {
+            Error::Conflict(message) => assert!(message.contains("already handled"), "{message}"),
+            other => panic!("{action}: expected a Conflict, got {other:?}"),
+        }
+    }
+    act(&f, &person(BRIAN), "confirmed-not-spam", "h1").unwrap();
     assert!(pending(&f, "inquiry-spam-b").is_empty());
     assert_eq!(ids(&pending(&f, "inquiry-b")), ["h1"]);
 }

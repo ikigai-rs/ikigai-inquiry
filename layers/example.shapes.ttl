@@ -5,6 +5,12 @@
 # the digest inq:embeddingDigest names: the layers client writes all three when its mount has
 # an embedder, and none when it has not. The holding stage compares a vector only with one the
 # same model and digest made, so an example without the three is kept but never compared.
+#
+# Nothing in a channel is edited or removed, so an example is taken back by a later
+# inq:ExampleWithdrawal entry naming the same inquiry: the inquiry's id and the host's three
+# stamps, nothing of the message. For each inquiry the newest entry wins, so a later example
+# of the same inquiry counts again. A host whose copy of this file predates the withdrawal
+# shape refuses a withdrawal (no shape targets its class).
 @prefix sh: <http://www.w3.org/ns/shacl#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
@@ -32,6 +38,18 @@
       sh:minLength 1 ; sh:maxLength 128 ] ,
     # A person's word for the kind of spam, if they gave one.
     [ sh:path inq:label ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:maxLength 64 ] ,
+    [ sh:path prov:wasAttributedTo ; sh:minCount 1 ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] ,
+    [ sh:path dcterms:created ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:dateTime ] ,
+    [ sh:path ik:seq ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:integer ] .
+
+<urn:iki:inquiry:shape:name:example-withdrawal> a sh:NodeShape ;
+  sh:targetClass inq:ExampleWithdrawal ;
+  sh:closed true ;
+  sh:ignoredProperties ( rdf:type ) ;
+  sh:property
+    # The inquiry whose examples no longer count.
+    [ sh:path inq:inquiry ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ;
+      sh:pattern "^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$" ] ,
     [ sh:path prov:wasAttributedTo ; sh:minCount 1 ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] ,
     [ sh:path dcterms:created ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:dateTime ] ,
     [ sh:path ik:seq ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:integer ] .

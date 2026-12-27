@@ -197,6 +197,32 @@ fn a_close_example_of_the_same_model_decides_spam_and_is_recorded() {
 }
 
 #[test]
+fn a_withdrawn_example_is_never_compared_until_it_is_confirmed_again() {
+    let f = fixture("withdrawn", policy());
+    f.classifier_says(Some("not-spam"));
+    confirm(&f, "old1", "seo seo seo", &[0.9, 0.1, 0.0], MODEL, DIGEST);
+    withdraw(&f, "old1");
+    f.embed_to(SPAMMY, &[1.0, 0.0, 0.0]);
+    arrive(&f, "s1", SPAMMY);
+    f.set_time(T0 + 120_000);
+    let answer = run(&f, WORKER_A, 60).unwrap();
+    assert!(!answer.contains("confirmed example"), "{answer}");
+    let sent = sent_on(&f);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "inquiry-b", "the model said not spam: {answer}");
+    // Confirmed again after its withdrawal, it counts again: the newest entry wins.
+    confirm(&f, "old1", "seo seo seo", &[0.9, 0.1, 0.0], MODEL, DIGEST);
+    let example = example_ids(&f).pop().unwrap();
+    arrive(&f, "s2", SPAMMY);
+    f.set_time(T0 + 240_000);
+    let answer = run(&f, WORKER_A, 60).unwrap();
+    assert!(
+        answer.contains(&format!("confirmed example <{example}>")),
+        "{answer}"
+    );
+}
+
+#[test]
 fn an_example_confirmed_through_the_client_is_one_the_stage_compares_with() {
     let f = fixture("client-example", policy());
     // The model is down, so only a confirmed example can call this spam.

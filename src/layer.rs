@@ -559,6 +559,71 @@ pub fn copy(layer: &str, from: &Inquiry, reason: &str) -> Value {
     Value::Object(node)
 }
 
+/// The name of the confirmed copy of `from`, in the same layer: `…:inquiry:id:{id}:confirmed:{seq}`.
+/// A move's copy is named `:move:{seq}` after a tuple of ANOTHER layer, so a copy within one
+/// layer takes its own word: the name stays deterministic (a retried confirm writes the same
+/// tuple again) and can never be one a move used.
+pub fn confirmed_subject(layer: &str, from: &Inquiry) -> String {
+    format!(
+        "urn:layer:{layer}:inquiry:id:{}:confirmed:{}",
+        from.id, from.seq
+    )
+}
+
+/// The confirmed copy of `from` for the same layer: everything [`copy`] keeps (the name and
+/// reply address included), named by [`confirmed_subject`], with the reason `confirmed`.
+pub fn confirmed_copy(layer: &str, from: &Inquiry) -> Value {
+    let mut node = copy(layer, from, crate::action::CONFIRMED);
+    node["@id"] = json!(confirmed_subject(layer, from));
+    node
+}
+
+/// The place in the feed of the tuple a copy named `subject` was made from, when `subject` is
+/// a copy of inquiry `id` in `layer` made by `kind` (`move` or `confirmed`).
+pub fn copied_from(subject: &str, layer: &str, id: &str, kind: &str) -> Option<u64> {
+    subject
+        .strip_prefix(&format!("urn:layer:{layer}:inquiry:id:{id}:{kind}:"))?
+        .parse()
+        .ok()
+}
+
+/// A withdrawal for the examples channel: the inquiry whose examples no longer count, and
+/// nothing of its message. The host stamps who, when and where in the feed.
+pub fn withdrawal(id: &str) -> Value {
+    json!({
+        "@id": "urn:layer:new",
+        "@type": inq(example::WITHDRAWAL),
+        inq("inquiry"): id,
+    })
+}
+
+/// Who wrote the pending tuple `subject` of `layer` (its `prov:wasAttributedTo`), if it is
+/// pending and says.
+pub async fn attributed(
+    inv: &Invocation<'_>,
+    layer: &str,
+    subject: &str,
+) -> Result<Option<String>> {
+    Ok(pending_nodes(inv, layer)
+        .await?
+        .iter()
+        .find(|n| n.get("@id").and_then(Value::as_str) == Some(subject))
+        .and_then(|n| {
+            [
+                "attributedTo",
+                "prov:wasAttributedTo",
+                "http://www.w3.org/ns/prov#wasAttributedTo",
+            ]
+            .iter()
+            .find_map(|key| n.get(*key))
+            .and_then(|v| match v {
+                Value::String(s) => Some(s.clone()),
+                Value::Object(o) => o.get("@id").and_then(Value::as_str).map(str::to_string),
+                _ => None,
+            })
+        }))
+}
+
 /// An example for the examples channel: the text a person confirmed as spam, and its
 /// embedding (base64 little-endian f32s, the model and its digest) when the mount has an
 /// embedder.
@@ -690,6 +755,69 @@ mod tests {
             "inquiry-spam-b",
             "a1"
         ));
+    }
+
+    #[test]
+    fn a_confirmed_copy_is_named_apart_from_a_move() {
+        let from = Inquiry {
+            subject: "urn:layer:inquiry-spam-b:inquiry:id:s1".into(),
+            id: "s1".into(),
+            site: "a.example".into(),
+            text: "t".into(),
+            reply_to: Some("ada@example.org".into()),
+            name: Some("Ada".into()),
+            organization: None,
+            sender: None,
+            reason: Some("score".into()),
+            class: None,
+            class_score: None,
+            received: String::new(),
+            seq: 4,
+        };
+        let copy = confirmed_copy("inquiry-spam-b", &from);
+        assert_eq!(
+            copy["@id"],
+            "urn:layer:inquiry-spam-b:inquiry:id:s1:confirmed:4"
+        );
+        assert_eq!(copy[inq("reason")], "confirmed");
+        assert_eq!(copy[inq("replyTo")], "ada@example.org");
+        assert_eq!(copy[inq("name")], "Ada");
+        assert_ne!(copy["@id"], copy_subject("inquiry-spam-b", &from));
+        assert!(names(copy["@id"].as_str().unwrap(), "inquiry-spam-b", "s1"));
+        assert_eq!(
+            copied_from(
+                copy["@id"].as_str().unwrap(),
+                "inquiry-spam-b",
+                "s1",
+                "confirmed"
+            ),
+            Some(4)
+        );
+        assert_eq!(
+            copied_from(
+                copy["@id"].as_str().unwrap(),
+                "inquiry-spam-b",
+                "s1",
+                "move"
+            ),
+            None
+        );
+        assert_eq!(
+            copied_from(
+                "urn:layer:inquiry-spam-b:inquiry:id:s12:confirmed:4",
+                "inquiry-spam-b",
+                "s1",
+                "confirmed"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_withdrawal_carries_nothing_of_the_message() {
+        let node = withdrawal("s1");
+        assert_eq!(node.as_object().unwrap().len(), 3, "{node}");
+        assert_eq!(node[inq("inquiry")], "s1");
     }
 
     #[test]

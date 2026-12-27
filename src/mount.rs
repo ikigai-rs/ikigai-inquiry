@@ -94,11 +94,14 @@ pub enum View {
     Pending,
     /// One day's spam: arrivals by site and by what sent them there, with an excerpt each.
     Spam,
+    /// What a person confirmed as spam, newest first, 50 to a page, with Not spam and Remove
+    /// while the message is kept.
+    Confirmed,
 }
 
 impl View {
     /// Every view.
-    pub const ALL: [View; 2] = [View::Pending, View::Spam];
+    pub const ALL: [View; 3] = [View::Pending, View::Spam, View::Confirmed];
 }
 
 /// One mount of the client.
@@ -109,6 +112,7 @@ pub struct Mount {
     pub(crate) views: BTreeSet<View>,
     pub(crate) action_base: String,
     pub(crate) spam_view_path: Option<String>,
+    pub(crate) confirmed_view_path: Option<String>,
     pub(crate) embedder: Option<Iri>,
     pub(crate) embed_model: String,
 }
@@ -123,6 +127,7 @@ impl Mount {
             views: View::ALL.into_iter().collect(),
             action_base: "/inquiry/action/name/".to_string(),
             spam_view_path: None,
+            confirmed_view_path: None,
             embedder: None,
             embed_model: DEFAULT_EMBED_MODEL.to_string(),
         }
@@ -155,6 +160,15 @@ impl Mount {
     /// example as the answer to an action's POST.
     pub fn spam_view_path(mut self, path: impl Into<String>) -> Self {
         self.spam_view_path = Some(path.into());
+        self
+    }
+
+    /// Where the host serves the confirmed view: its page links are `{path}?before=…` and
+    /// `{path}?after=…`, relative (`?before=…`) when unset. When the host sets both this and
+    /// [`spam_view_path`](Mount::spam_view_path), the spam view and the confirmed view link
+    /// to each other.
+    pub fn confirmed_view_path(mut self, path: impl Into<String>) -> Self {
+        self.confirmed_view_path = Some(path.into());
         self
     }
 

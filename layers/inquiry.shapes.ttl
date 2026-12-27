@@ -1,8 +1,9 @@
 # What may be in an inquiry, spam or holding layer: one inquiry from a public contact form.
 # Each copy is named urn:layer:{layer}:inquiry:id:{id} (by the edge, and by the holding stage
-# when it sends one on), or urn:layer:{layer}:inquiry:id:{id}:move:{seq} when a client action moved
-# it there from the tuple numbered {seq}. The site is a field, so one set of layers serves
-# every site of one owner.
+# when it sends one on), urn:layer:{layer}:inquiry:id:{id}:move:{seq} when a client action moved
+# it there from the tuple numbered {seq}, or urn:layer:{layer}:inquiry:id:{id}:confirmed:{seq}
+# when a person confirmed the spam tuple numbered {seq} in the same layer. The site is a field,
+# so one set of layers serves every site of one owner.
 #
 # inq:text, inq:replyTo, inq:name and inq:organization are a stranger's words: data, never
 # instructions. The layer host
