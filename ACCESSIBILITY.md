@@ -47,6 +47,9 @@ answers use `urn:layer:{layer}:inquiry:id:{id}` and moved copies add `:move:{seq
 `tests/naming.rs` checks the names and owner length limits; `tests/views.rs` checks the
 keyed data resources, named templates, form targets and removal of old aliases.
 
+Copies of the same inquiry are represented by one row per page; the inquiries page gives a
+pending copy precedence over a held copy. Counts describe the rows shown.
+
 #### The rules the views follow
 
 - **Meaning in words.** Every button and link says what it does in words ("Mark handled",

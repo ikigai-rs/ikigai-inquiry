@@ -93,26 +93,52 @@ pub fn fixture(name: &str, mount: impl FnOnce(Mount) -> Mount) -> Fixture {
     fixture_with(name, mount, Vec::new(), Arc::new(SystemClock))
 }
 
-/// What a counting fixture watches: the target, its count of reads, and each read's `limit=`.
-type Recorder = (String, Arc<AtomicUsize>, Arc<Mutex<Vec<Option<String>>>>);
+type ReadHook = Box<dyn FnOnce() + Send>;
+
+#[derive(Default)]
+pub struct Recorder {
+    target: String,
+    reads: Arc<AtomicUsize>,
+    limits: Arc<Mutex<Vec<Option<String>>>>,
+    hook: Mutex<Option<(usize, ReadHook)>>,
+}
+
+impl Recorder {
+    /// Count from zero during the action only. Later inspection must not fire the hook.
+    pub fn during<T>(&self, n: usize, hook: ReadHook, action: impl FnOnce() -> T) -> T {
+        self.reads.store(0, Ordering::SeqCst);
+        *self.hook.lock().unwrap() = Some((n, hook));
+        let result = action();
+        self.hook.lock().unwrap().take();
+        result
+    }
+}
 
 /// The layer host's space, counting every Source of one layer's tuples on its way through.
 struct Counting {
     inner: Arc<dyn Space>,
-    target: String,
-    reads: Arc<AtomicUsize>,
-    limits: Arc<Mutex<Vec<Option<String>>>>,
+    recorder: Arc<Recorder>,
 }
 
 impl Space for Counting {
     fn resolve(&self, request: &Request, scope: &Scope) -> Resolution {
-        if request.verb == Verb::Source && request.target.as_str() == self.target {
-            self.reads.fetch_add(1, Ordering::SeqCst);
+        if request.verb == Verb::Source && request.target.as_str() == self.recorder.target {
+            let n = self.recorder.reads.fetch_add(1, Ordering::SeqCst);
+            let hook = self
+                .recorder
+                .hook
+                .lock()
+                .unwrap()
+                .take_if(|(at, _)| *at == n);
+            // Release the lock before the other action reads from the same space.
+            if let Some((_, run)) = hook {
+                std::thread::spawn(run).join().unwrap();
+            }
             let limit = match request.args.get("limit") {
                 Some(ArgRef::Inline(bytes)) => Some(String::from_utf8_lossy(bytes).into_owned()),
                 _ => None,
             };
-            self.limits.lock().unwrap().push(limit);
+            self.recorder.limits.lock().unwrap().push(limit);
         }
         self.inner.resolve(request, scope)
     }
@@ -129,19 +155,27 @@ pub fn fixture_counting(
     mount: impl FnOnce(Mount) -> Mount,
     layer: &str,
 ) -> (Fixture, Arc<AtomicUsize>) {
-    let reads = Arc::new(AtomicUsize::new(0));
+    let (f, recorder) = fixture_recording(name, mount, layer);
+    (f, recorder.reads.clone())
+}
+
+pub fn fixture_recording(
+    name: &str,
+    mount: impl FnOnce(Mount) -> Mount,
+    layer: &str,
+) -> (Fixture, Arc<Recorder>) {
+    let recorder = Arc::new(Recorder {
+        target: format!("urn:layer:{layer}:tuples"),
+        ..Recorder::default()
+    });
     let f = build(
         name,
         mount,
         Vec::new(),
         Arc::new(SystemClock),
-        Some((
-            format!("urn:layer:{layer}:tuples"),
-            reads.clone(),
-            Arc::default(),
-        )),
+        Some(recorder.clone()),
     );
-    (f, reads)
+    (f, recorder)
 }
 
 /// The host and the client, with the `limit=` of every read of the channel `layer`'s
@@ -157,11 +191,11 @@ pub fn fixture_paging(
         mount,
         Vec::new(),
         Arc::new(SystemClock),
-        Some((
-            format!("urn:layer:{layer}:entries"),
-            Arc::new(AtomicUsize::new(0)),
-            limits.clone(),
-        )),
+        Some(Arc::new(Recorder {
+            target: format!("urn:layer:{layer}:entries"),
+            limits: limits.clone(),
+            ..Recorder::default()
+        })),
     );
     (f, limits)
 }
@@ -265,7 +299,7 @@ fn build(
     mount: impl FnOnce(Mount) -> Mount,
     more: Vec<Arc<dyn Space>>,
     clock: Arc<dyn Clock>,
-    counting: Option<Recorder>,
+    counting: Option<Arc<Recorder>>,
 ) -> Fixture {
     build_with(name, mount, more, clock, counting, vocab::EXAMPLE_SHAPES)
 }
@@ -275,7 +309,7 @@ fn build_with(
     mount: impl FnOnce(Mount) -> Mount,
     more: Vec<Arc<dyn Space>>,
     clock: Arc<dyn Clock>,
-    counting: Option<Recorder>,
+    counting: Option<Arc<Recorder>>,
     example_shapes: &str,
 ) -> Fixture {
     build_full(name, mount, more, clock, counting, example_shapes, None)
@@ -286,7 +320,7 @@ fn build_full(
     mount: impl FnOnce(Mount) -> Mount,
     more: Vec<Arc<dyn Space>>,
     clock: Arc<dyn Clock>,
-    counting: Option<Recorder>,
+    counting: Option<Arc<Recorder>>,
     example_shapes: &str,
     faults: Option<Arc<AtomicI64>>,
 ) -> Fixture {
@@ -387,11 +421,9 @@ fn build_full(
     let client = ikigai_inquiry::space(mount(Mount::new(Layers::for_owner("b").unwrap())));
     let layers: Arc<dyn Space> = Arc::new(ikigai_layers::space(&host));
     let layers = match counting {
-        Some((target, reads, limits)) => Arc::new(Counting {
+        Some(recorder) => Arc::new(Counting {
             inner: layers,
-            target,
-            reads,
-            limits,
+            recorder,
         }),
         None => layers,
     };
