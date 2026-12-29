@@ -3,8 +3,9 @@
 ## Unreleased
 
 - Show one row per inquiry on each page, even after an interrupted action leaves copies.
-  Actions take the copies in their source layer after a destination copy is pending; confirmed
-  page actions continue to take only the confirmed copy and its own leftover.
+  Actions take only the copies they saw at the start. Moves check that the destination copy
+  is still pending before taking each extra copy. Confirmed page actions continue to take
+  only the confirmed copy and its own leftover.
 
 ## 0.5.0
 

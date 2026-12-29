@@ -1475,3 +1475,107 @@ fn random_presses_with_stops_never_lose_a_message() {
         started.elapsed()
     );
 }
+
+// A press can lose the race or precede the first arrival in its layer.
+fn press(f: &Fixture, who: &str, action: &str) {
+    match act(f, &person(who), action, "r1") {
+        Ok(_) | Err(Error::Conflict(_) | Error::NotFound(_)) => {}
+        Err(error) => panic!("{action} failed: {error:?}"),
+    }
+}
+
+fn concurrent_moves(brian: &str, chris: &'static str, stopped: bool) {
+    let source = if brian == "flag-spam" {
+        "inquiry-b"
+    } else {
+        "inquiry-spam-b"
+    };
+    for n in 0..=5 {
+        let name = format!("race-{brian}-{chris}-{stopped}-{n}");
+        let (f, recorder) = fixture_recording(&name, |m| m, source);
+        let f = std::sync::Arc::new(f);
+        arrive_named(
+            &f,
+            if stopped { "inquiry-b" } else { source },
+            "r1",
+            "Invented message.",
+            None,
+        );
+        if stopped {
+            assert!(act(
+                &f,
+                &without("urn:cap:layer:take:inquiry-b"),
+                "flag-spam",
+                "r1"
+            )
+            .is_err());
+            assert_eq!(pending(&f, "inquiry-b").len(), 1);
+            assert_eq!(pending(&f, "inquiry-spam-b").len(), 1);
+        }
+        let other = f.clone();
+        recorder.during(n, Box::new(move || press(&other, CHRIS, chris)), || {
+            press(&f, BRIAN, brian)
+        });
+        assert!(
+            !pending(&f, "inquiry-b").is_empty() || !pending(&f, "inquiry-spam-b").is_empty(),
+            "{brian} with {chris} before read N = {n} of {source}, stopped = {stopped}"
+        );
+    }
+}
+
+#[test]
+fn concurrent_flag_and_not_spam_keep_a_copy() {
+    concurrent_moves("flag-spam", "not-spam", false);
+}
+
+#[test]
+fn concurrent_not_spam_and_flag_keep_a_copy() {
+    concurrent_moves("not-spam", "flag-spam", false);
+}
+
+#[test]
+fn concurrent_moves_after_stopped_flag_keep_a_copy() {
+    concurrent_moves("flag-spam", "not-spam", true);
+    concurrent_moves("not-spam", "flag-spam", true);
+}
+
+#[test]
+fn concurrent_confirm_and_not_spam_keep_a_copy() {
+    concurrent_moves("confirm-spam", "not-spam", false);
+    concurrent_moves("confirm-spam", "not-spam", true);
+}
+
+#[test]
+fn concurrent_return_stops_takes_before_the_extra_copy() {
+    let (f, recorder) = fixture_recording("race-extra", |m| m, "inquiry-spam-b");
+    let f = std::sync::Arc::new(f);
+    arrive_named(&f, "inquiry-b", "r1", "Invented message.", None);
+    assert!(act(
+        &f,
+        &without("urn:cap:layer:take:inquiry-b"),
+        "flag-spam",
+        "r1"
+    )
+    .is_err());
+    act(&f, &person(BRIAN), "not-spam", "r1").unwrap();
+    assert_eq!(pending(&f, "inquiry-b").len(), 2);
+
+    // Read 0 checks the used name, 1 checks the retry, 2 checks it again after the first take.
+    let other = f.clone();
+    recorder
+        .during(
+            2,
+            Box::new(move || {
+                assert_eq!(pending(&other, "inquiry-b").len(), 1);
+                act(&other, &person(CHRIS), "not-spam", "r1").unwrap();
+            }),
+            || act(&f, &person(BRIAN), "flag-spam", "r1"),
+        )
+        .unwrap();
+    assert_eq!(
+        pending(&f, "inquiry-b").len(),
+        2,
+        "the extra copy and Chris's return"
+    );
+    assert!(pending(&f, "inquiry-spam-b").is_empty());
+}

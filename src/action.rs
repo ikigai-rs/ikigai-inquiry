@@ -208,10 +208,25 @@ fn is_confirmed(inquiry: &Inquiry) -> bool {
     inquiry.reason.as_deref() == Some(CONFIRMED)
 }
 
-/// The pending copy of `id` in `layer`, or why there is none.
-async fn pending(inv: &Invocation<'_>, layer: &str, id: &str) -> Result<Inquiry> {
-    match layer::find(inv, layer, id).await? {
-        Some(found) => Ok(found),
+/// The first source copy and the others present at the start of an action.
+struct Source {
+    first: Inquiry,
+    extra: std::vec::IntoIter<Inquiry>,
+}
+
+impl Source {
+    fn new(copies: Vec<Inquiry>) -> Option<Self> {
+        let mut copies = copies.into_iter();
+        Some(Self {
+            first: copies.next()?,
+            extra: copies,
+        })
+    }
+}
+
+async fn pending(inv: &Invocation<'_>, layer: &str, id: &str) -> Result<Source> {
+    match Source::new(copies(inv, layer, id).await?) {
+        Some(source) => Ok(source),
         None => Err(layer::absent(inv, layer, id).await),
     }
 }
@@ -244,15 +259,13 @@ async fn already_confirmed(inv: &Invocation<'_>, spam: &str, copy: &Inquiry) -> 
 /// The unconfirmed spam copy of `id` a spam view action works on. A confirmed copy of the same
 /// inquiry makes any other copy part of a confirm that stopped part way: the action is refused
 /// as already handled, and only Confirm as spam finishes it.
-async fn unconfirmed(inv: &Invocation<'_>, spam: &str, id: &str) -> Result<Inquiry> {
-    let all = copies(inv, spam, id).await?;
-    if let Some(confirmed) = all.iter().find(|i| is_confirmed(i)) {
+async fn unconfirmed(inv: &Invocation<'_>, spam: &str, id: &str) -> Result<Source> {
+    let source = pending(inv, spam, id).await?;
+    let mut all = std::iter::once(&source.first).chain(source.extra.as_slice());
+    if let Some(confirmed) = all.find(|i| is_confirmed(i)) {
         return Err(already_confirmed(inv, spam, confirmed).await);
     }
-    match all.into_iter().next() {
-        Some(found) => Ok(found),
-        None => Err(layer::absent(inv, spam, id).await),
-    }
+    Ok(source)
 }
 
 /// OUT `tuple`, where a used name is the same tuple already written: a retry, or another
@@ -272,7 +285,7 @@ const AGAIN: u32 = 32;
 /// anything takes its source. A used name whose tuple is still pending is the same copy (a
 /// retry); a used name whose tuple was taken since says only that a copy was written once, so
 /// the copy is written again under the next name ([`layer::again`]).
-async fn out_pending(inv: &Invocation<'_>, layer: &str, tuple: &Value) -> Result<()> {
+async fn out_pending(inv: &Invocation<'_>, layer: &str, tuple: &Value) -> Result<String> {
     let first = tuple["@id"].as_str().unwrap_or_default().to_string();
     let mut tuple = tuple.clone();
     for n in 0..=AGAIN {
@@ -287,7 +300,7 @@ async fn out_pending(inv: &Invocation<'_>, layer: &str, tuple: &Value) -> Result
         match layer::out(inv, layer, &tuple).await {
             Ok(()) | Err(Error::Conflict(_)) => {
                 if layer::is_pending(inv, layer, &name).await? {
-                    return Ok(());
+                    return Ok(name);
                 }
             }
             Err(e) => return Err(e),
@@ -315,14 +328,25 @@ async fn take_if_there(inv: &Invocation<'_>, layer: &str, copy: &Inquiry) -> Res
     }
 }
 
-/// Take the selected copy first, then every other pending copy in the same layer.
-async fn take_copies(inv: &Invocation<'_>, layer: &str, id: &str, first: &Inquiry) -> Result<()> {
-    let all = copies(inv, layer, id).await?;
-    layer::take(inv, layer, &first.subject).await?;
-    for copy in all.iter().filter(|copy| copy.subject != first.subject) {
-        take_if_there(inv, layer, copy).await?;
+/// Take only the copies read before the action wrote anything. A later copy belongs to
+/// another action. On a move, after taking the first copy, check the exact destination
+/// before each extra take and stop if it is gone.
+async fn take_copies(
+    inv: &Invocation<'_>,
+    layer: &str,
+    source: Source,
+    destination: Option<(&str, &str)>,
+) -> Result<Inquiry> {
+    layer::take(inv, layer, &source.first.subject).await?;
+    for copy in source.extra {
+        if let Some((to, name)) = destination {
+            if !layer::is_pending(inv, to, name).await? {
+                break;
+            }
+        }
+        take_if_there(inv, layer, &copy).await?;
     }
-    Ok(())
+    Ok(source.first)
 }
 
 /// What became of a live example when its message was marked not spam.
@@ -421,14 +445,12 @@ async fn moved(
     from: &str,
     to: &str,
     reason: &str,
-    id: &str,
+    source: Source,
 ) -> Result<Inquiry> {
-    let old = pending(inv, from, id).await?;
     // Known pending before the take: a copy's name is a place in the feed of the layer it came
     // from, so the same name can be used again by a copy from another layer, taken since.
-    out_pending(inv, to, &layer::copy(to, &old, reason)).await?;
-    take_copies(inv, from, id, &old).await?;
-    Ok(old)
+    let name = out_pending(inv, to, &layer::copy(to, &source.first, reason)).await?;
+    take_copies(inv, from, source, Some((to, &name))).await
 }
 
 /// A train intent, named by the copy it is about, so a retry writes the same tuple again.
@@ -511,21 +533,15 @@ async fn confirm_spam(inv: &Invocation<'_>, mount: &Mount, id: &str) -> Result<S
     let spam = &mount.layers.spam;
     let all = copies(inv, spam, id).await?;
     let said = format!("Confirmed inquiry {id} as spam and kept it as an example.");
-    if let Some(old) = all.iter().find(|i| !is_confirmed(i)) {
-        keep_example(inv, mount, old).await?;
-        // The confirmed copy is known to be pending before the old one is taken.
-        out_pending(inv, spam, &layer::confirmed_copy(spam, old)).await?;
-        layer::take(inv, spam, &old.subject).await?;
-        for copy in all
-            .iter()
-            .filter(|copy| !is_confirmed(copy) && copy.subject != old.subject)
-        {
-            take_if_there(inv, spam, copy).await?;
-        }
-        train(inv, mount, "train-spam", old).await?;
+    let (confirmed, unconfirmed): (Vec<_>, Vec<_>) = all.into_iter().partition(is_confirmed);
+    if let Some(source) = Source::new(unconfirmed) {
+        keep_example(inv, mount, &source.first).await?;
+        let name = out_pending(inv, spam, &layer::confirmed_copy(spam, &source.first)).await?;
+        let old = take_copies(inv, spam, source, Some((spam, &name))).await?;
+        train(inv, mount, "train-spam", &old).await?;
         return Ok(said);
     }
-    let Some(confirmed) = all.into_iter().next() else {
+    let Some(confirmed) = confirmed.into_iter().next() else {
         return Err(layer::absent(inv, spam, id).await);
     };
     // Only a confirmed copy is left. When this action made it and stopped before its intent,
@@ -707,19 +723,13 @@ impl Endpoint for ActionEndpoint {
         let layers = &mount.layers;
         let message = match self.action {
             Action::Remove => {
-                let old = unconfirmed(inv, &layers.spam, id).await?;
-                take_copies(inv, &layers.spam, id, &old).await?;
+                let source = unconfirmed(inv, &layers.spam, id).await?;
+                take_copies(inv, &layers.spam, source, None).await?;
                 format!("Removed inquiry {id} from spam.")
             }
             Action::NotSpam => {
-                let old = unconfirmed(inv, &layers.spam, id).await?;
-                out_pending(
-                    inv,
-                    &layers.inquiry,
-                    &layer::copy(&layers.inquiry, &old, "not-spam"),
-                )
-                .await?;
-                take_copies(inv, &layers.spam, id, &old).await?;
+                let source = unconfirmed(inv, &layers.spam, id).await?;
+                let old = moved(inv, &layers.spam, &layers.inquiry, "not-spam", source).await?;
                 train(inv, mount, "train-ham", &old).await?;
                 // A Confirm as spam that stopped after its example leaves one counting.
                 let outcome = withdraw(inv, mount, id).await;
@@ -731,7 +741,8 @@ impl Endpoint for ActionEndpoint {
             }
             Action::ConfirmSpam => confirm_spam(inv, mount, id).await?,
             Action::FlagSpam => {
-                let old = moved(inv, &layers.inquiry, &layers.spam, "flagged", id).await?;
+                let source = pending(inv, &layers.inquiry, id).await?;
+                let old = moved(inv, &layers.inquiry, &layers.spam, "flagged", source).await?;
                 train(inv, mount, "train-spam", &old).await?;
                 format!("Moved inquiry {id} to spam.")
             }
@@ -744,12 +755,13 @@ impl Endpoint for ActionEndpoint {
                 format!("Asked to unblock the sender of inquiry {id}.")
             }
             Action::Respond => {
-                let old = pending(inv, &layers.inquiry, id).await?;
-                take_copies(inv, &layers.inquiry, id, &old).await?;
+                let source = pending(inv, &layers.inquiry, id).await?;
+                take_copies(inv, &layers.inquiry, source, None).await?;
                 format!("Marked inquiry {id} handled.")
             }
             Action::HeldNotSpam => {
-                let old = moved(inv, &layers.holding, &layers.inquiry, "not-spam", id).await?;
+                let source = pending(inv, &layers.holding, id).await?;
+                let old = moved(inv, &layers.holding, &layers.inquiry, "not-spam", source).await?;
                 train(inv, mount, "train-ham", &old).await?;
                 // A Spam on it that stopped after its example leaves one counting.
                 let outcome = withdraw(inv, mount, id).await;
@@ -760,9 +772,9 @@ impl Endpoint for ActionEndpoint {
                 )
             }
             Action::HeldSpam => {
-                let old = pending(inv, &layers.holding, id).await?;
-                keep_example(inv, mount, &old).await?;
-                let old = moved(inv, &layers.holding, &layers.spam, CONFIRMED, id).await?;
+                let source = pending(inv, &layers.holding, id).await?;
+                keep_example(inv, mount, &source.first).await?;
+                let old = moved(inv, &layers.holding, &layers.spam, CONFIRMED, source).await?;
                 train(inv, mount, "train-spam", &old).await?;
                 format!("Moved inquiry {id} from not yet judged to spam and kept it as an example.")
             }
