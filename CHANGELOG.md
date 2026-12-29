@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.5.1
+
+Upgrade: nothing to do. No stored shape, name, route or grant changes.
 
 - Show one row per inquiry on each page, even after an interrupted action leaves copies.
   Actions take only the copies they saw at the start. Moves check that the destination copy
