@@ -1356,6 +1356,30 @@ fn a_page_reads_the_inquiry_layer_once_however_many_rows_it_has() {
     assert_eq!(counts, [2, 2], "its pending tuples and its receipts");
 }
 
+#[test]
+fn stopped_flag_then_not_spam_and_respond_takes_every_copy() {
+    let f = fixture("duplicate-after-stop", |m| m);
+    arrive_named(
+        &f,
+        "inquiry-b",
+        "d1",
+        "Invented message.",
+        Some("Invented Name"),
+    );
+    assert!(act(
+        &f,
+        &without("urn:cap:layer:take:inquiry-b"),
+        "flag-spam",
+        "d1"
+    )
+    .is_err());
+    act(&f, &person(BRIAN), "not-spam", "d1").unwrap();
+    let html = page(&f, "urn:iki:inquiry:view:name:pending", &[]);
+    assert_eq!(html.matches("<article").count(), 1);
+    act(&f, &person(BRIAN), "respond", "d1").unwrap();
+    assert!(pending(&f, "inquiry-b").is_empty());
+}
+
 // --- Point 8: randomized presses of what the pages offer ---------------------------------
 
 /// A small fixed-seed generator (xorshift64*), so a failure is the same on every run.
@@ -1412,6 +1436,7 @@ fn random_presses_with_stops_never_lose_a_message() {
                 page(&f, SPAM, &[("day", DAY)]),
                 view(&f),
             ] {
+                // page() checks every HTML id for uniqueness on each randomized step.
                 choices.extend(
                     offered(&html)
                         .into_iter()

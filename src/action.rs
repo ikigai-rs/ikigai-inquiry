@@ -315,6 +315,16 @@ async fn take_if_there(inv: &Invocation<'_>, layer: &str, copy: &Inquiry) -> Res
     }
 }
 
+/// Take the selected copy first, then every other pending copy in the same layer.
+async fn take_copies(inv: &Invocation<'_>, layer: &str, id: &str, first: &Inquiry) -> Result<()> {
+    let all = copies(inv, layer, id).await?;
+    layer::take(inv, layer, &first.subject).await?;
+    for copy in all.iter().filter(|copy| copy.subject != first.subject) {
+        take_if_there(inv, layer, copy).await?;
+    }
+    Ok(())
+}
+
 /// What became of a live example when its message was marked not spam.
 enum Withdrawn {
     /// No example of the inquiry counts.
@@ -417,7 +427,7 @@ async fn moved(
     // Known pending before the take: a copy's name is a place in the feed of the layer it came
     // from, so the same name can be used again by a copy from another layer, taken since.
     out_pending(inv, to, &layer::copy(to, &old, reason)).await?;
-    layer::take(inv, from, &old.subject).await?;
+    take_copies(inv, from, id, &old).await?;
     Ok(old)
 }
 
@@ -506,6 +516,12 @@ async fn confirm_spam(inv: &Invocation<'_>, mount: &Mount, id: &str) -> Result<S
         // The confirmed copy is known to be pending before the old one is taken.
         out_pending(inv, spam, &layer::confirmed_copy(spam, old)).await?;
         layer::take(inv, spam, &old.subject).await?;
+        for copy in all
+            .iter()
+            .filter(|copy| !is_confirmed(copy) && copy.subject != old.subject)
+        {
+            take_if_there(inv, spam, copy).await?;
+        }
         train(inv, mount, "train-spam", old).await?;
         return Ok(said);
     }
@@ -692,7 +708,7 @@ impl Endpoint for ActionEndpoint {
         let message = match self.action {
             Action::Remove => {
                 let old = unconfirmed(inv, &layers.spam, id).await?;
-                layer::take(inv, &layers.spam, &old.subject).await?;
+                take_copies(inv, &layers.spam, id, &old).await?;
                 format!("Removed inquiry {id} from spam.")
             }
             Action::NotSpam => {
@@ -703,7 +719,7 @@ impl Endpoint for ActionEndpoint {
                     &layer::copy(&layers.inquiry, &old, "not-spam"),
                 )
                 .await?;
-                layer::take(inv, &layers.spam, &old.subject).await?;
+                take_copies(inv, &layers.spam, id, &old).await?;
                 train(inv, mount, "train-ham", &old).await?;
                 // A Confirm as spam that stopped after its example leaves one counting.
                 let outcome = withdraw(inv, mount, id).await;
@@ -729,7 +745,7 @@ impl Endpoint for ActionEndpoint {
             }
             Action::Respond => {
                 let old = pending(inv, &layers.inquiry, id).await?;
-                layer::take(inv, &layers.inquiry, &old.subject).await?;
+                take_copies(inv, &layers.inquiry, id, &old).await?;
                 format!("Marked inquiry {id} handled.")
             }
             Action::HeldNotSpam => {

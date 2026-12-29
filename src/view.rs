@@ -339,6 +339,15 @@ fn pending_row(inquiry: &Inquiry) -> Value {
     })
 }
 
+/// Keep the newest pending copy of each inquiry.
+fn unique(inquiries: Vec<Inquiry>) -> Vec<Inquiry> {
+    let mut seen = HashSet::new();
+    newest_first(inquiries)
+        .into_iter()
+        .filter(|i| seen.insert(i.id.clone()))
+        .collect()
+}
+
 /// The pending inquiries of one site, newest first: `urn:iki:inquiry:data:pending:site:{key}`.
 pub(crate) struct PendingData(pub(crate) Arc<Mount>);
 
@@ -351,7 +360,7 @@ impl Endpoint for PendingData {
             name: "key".to_string(),
             detail: "not a site key".to_string(),
         })?;
-        let all = layer::pending(inv, &self.0.layers.inquiry).await?;
+        let all = unique(layer::pending(inv, &self.0.layers.inquiry).await?);
         let mine = all.into_iter().filter(|i| i.site == site).collect();
         Ok(rows(newest_first(mine).iter().map(pending_row).collect()))
     }
@@ -373,7 +382,15 @@ impl Endpoint for HeldData {
             name: "key".to_string(),
             detail: "not a site key".to_string(),
         })?;
-        let all = layer::pending(inv, &self.0.layers.holding).await?;
+        let present: HashSet<_> = layer::pending(inv, &self.0.layers.inquiry)
+            .await?
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        let all = unique(layer::pending(inv, &self.0.layers.holding).await?)
+            .into_iter()
+            .filter(|i| !present.contains(&i.id))
+            .collect::<Vec<_>>();
         let mine = all.into_iter().filter(|i| i.site == site).collect();
         Ok(rows(newest_first(mine).iter().map(pending_row).collect()))
     }
@@ -401,9 +418,11 @@ fn waiting(all: Vec<Inquiry>) -> Vec<Inquiry> {
         .filter(|i| is_confirmed(i))
         .map(|i| i.id.clone())
         .collect();
-    all.into_iter()
-        .filter(|i| !confirmed.contains(&i.id))
-        .collect()
+    unique(
+        all.into_iter()
+            .filter(|i| !confirmed.contains(&i.id))
+            .collect(),
+    )
 }
 
 /// The arrivals of `day`, newest first.
@@ -671,8 +690,12 @@ pub(crate) struct PendingView(pub(crate) Arc<Mount>);
 impl Endpoint for PendingView {
     async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
         check_acting(&self.0, inv, Verb::Source)?;
-        let all = layer::pending(inv, &self.0.layers.inquiry).await?;
-        let held = layer::pending(inv, &self.0.layers.holding).await?;
+        let all = unique(layer::pending(inv, &self.0.layers.inquiry).await?);
+        let present: HashSet<_> = all.iter().map(|i| i.id.clone()).collect();
+        let held: Vec<_> = unique(layer::pending(inv, &self.0.layers.holding).await?)
+            .into_iter()
+            .filter(|i| !present.contains(&i.id))
+            .collect();
         let sites_of = |list: &[Inquiry]| {
             let mut sites: Vec<String> = list.iter().map(|i| i.site.clone()).collect();
             sites.sort_unstable();

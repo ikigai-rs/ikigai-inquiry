@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Show one row per inquiry on each page, even after an interrupted action leaves copies.
+  Actions take the copies in their source layer after a destination copy is pending; confirmed
+  page actions continue to take only the confirmed copy and its own leftover.
+
 ## 0.5.0
 
 **Breaking for a host.** Confirm as spam now keeps the whole message, so a host must serve the
